@@ -242,10 +242,10 @@ func (p copyPart) copyOne(ctx context.Context, c *export.Copy, ledger *export.Le
 		return false, err
 	}
 	when := time.Unix(m.meta.Time, 0)
-	if err := localfile.Publish(c.Path(now+emlSuffix), r.doc, when); err != nil {
+	if err := c.Publish(now+emlSuffix, r.doc, when); err != nil {
 		return false, err
 	}
-	if err := localfile.Publish(c.Path(now+sidecarSuffix), sidecar, when); err != nil {
+	if err := c.Publish(now+sidecarSuffix, sidecar, when); err != nil {
 		return false, err
 	}
 	return r.sealed, ledger.Put(export.Entry{ID: m.meta.ID, Version: m.version(), Path: now, Want: want})
@@ -275,7 +275,7 @@ func (copyPart) restate(c *export.Copy, stem string, m listed) error {
 	if err != nil {
 		return err
 	}
-	return localfile.Publish(at, out, time.Unix(m.meta.Time, 0))
+	return c.Publish(stem+sidecarSuffix, out, time.Unix(m.meta.Time, 0))
 }
 
 func sidecarOf(listing json.RawMessage, full *rawMessage) ([]byte, error) {
@@ -325,5 +325,5 @@ func (p copyPart) writeLabels(ctx context.Context, c *export.Copy) error {
 	if was, err := os.ReadFile(at); err == nil && bytes.Equal(was, doc) {
 		return nil
 	}
-	return localfile.Publish(at, doc, time.Time{})
+	return c.Publish(labelsFile, doc, time.Time{})
 }

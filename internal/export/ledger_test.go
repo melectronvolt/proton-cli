@@ -3,6 +3,7 @@ package export
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/roman-16/proton-cli/internal/localfile"
@@ -71,6 +72,39 @@ func TestALineCutShortIsPassedOver(t *testing.T) {
 	}
 	if _, ok := again.Get("b"); ok {
 		t.Error("a torn line was read as an entry")
+	}
+	if err := again.Put(Entry{ID: "fresh"}); err != nil {
+		t.Fatal(err)
+	}
+	// Une seconde interruption évite que Close réécrive le fichier proprement.
+	_ = again.file.Close()
+	after, err := c.Ledger(AppDrive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = after.Close() }()
+	if _, ok := after.Get("fresh"); !ok {
+		t.Error("the first record after resuming was lost")
+	}
+}
+
+func TestLedgerRefusesUnreadableOrExternalPaths(t *testing.T) {
+	c, l := openTest(t)
+	if _, err := l.Place("a", "../out"); err == nil {
+		t.Error("out-of-tree placement accepted")
+	}
+	if err := l.Put(Entry{ID: "a", Path: "../out"}); err == nil {
+		t.Error("out-of-tree entry accepted")
+	}
+	_ = l.file.Close()
+	for _, line := range []string{`{"id":"a","path":".proton-cli/lock"}`, `{"id":"a","path":"../out"}`, `{"id":"b","want":"../out"}`, strings.Repeat("x", maxLine+1)} {
+		if err := os.WriteFile(l.path, []byte(line), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.Ledger(AppDrive); err == nil {
+			_ = got.file.Close()
+			t.Errorf("unsafe ledger was opened (%d bytes)", len(line))
+		}
 	}
 }
 

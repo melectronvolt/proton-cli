@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -138,12 +139,12 @@ func TestSweepRemovesWhatAnInterruptedPayloadLeft(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	left, err := Temp(filepath.Join(dir, "a"))
+	left, err := Temp(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = left.Close()
-	kept := filepath.Join(dir, "a", "kept.txt")
+	kept := filepath.Join(dir, "a", ".proton-cli-notes.txt")
 	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -182,5 +183,25 @@ func TestRoomAnswersForAPathNotMadeYet(t *testing.T) {
 	}
 	if free <= 0 {
 		t.Errorf("Room = %d, want the free space of the nearest directory that exists", free)
+	}
+}
+
+func TestFreshDirectoryAndFileArePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	file := filepath.Join(dir, "note")
+	if err := Publish(file, []byte("sample"), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, file} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is visible to others", path)
+		}
 	}
 }

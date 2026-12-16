@@ -199,7 +199,7 @@ func (p copyPart) download(ctx context.Context, c *export.Copy, ledger *export.L
 	if err != nil {
 		return err
 	}
-	err = localfile.Stream(c.Path(now), d.file.Modified, func(w io.Writer) error {
+	err = c.Stream(now, d.file.Modified, func(w io.Writer) error {
 		return p.s.DownloadPlanned(ctx, d.dc, d.file, w, DownloadOptions{
 			Label: "Exporting drive files", Progress: progress.Within(sink),
 		})
@@ -292,7 +292,7 @@ func (p copyPart) copyPhoto(ctx context.Context, c *export.Copy, ledger *export.
 	}
 	link := res.Link
 	revision := activeRevisionID(link)
-	err = localfile.Stream(c.Path(now), res.Modified(), func(w io.Writer) error {
+	err = c.Stream(now, res.Modified(), func(w io.Writer) error {
 		return p.s.downloadFile(ctx, dc, link, res.NodeKR, revision, link.Size, w, DownloadOptions{})
 	})
 	if err != nil {

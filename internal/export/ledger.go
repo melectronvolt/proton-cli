@@ -2,10 +2,9 @@ package export
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,31 +38,49 @@ const maxLine = 1 << 20
 
 func openLedger(at string, c *Copy) (*Ledger, error) {
 	l := &Ledger{path: at, copy: c, entries: map[string]Entry{}, taken: map[string]string{}}
-	raw, err := os.ReadFile(at)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	f, err := os.OpenFile(at, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
+	if err != nil {
 		return nil, err
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 64*1024), maxLine)
-	for scanner.Scan() {
-		var e Entry
-		if json.Unmarshal(scanner.Bytes(), &e) != nil || e.ID == "" {
-			continue
-		}
-		l.apply(e)
-	}
-	if err := l.reopen(); err != nil {
+	l.file = f
+	if err := l.read(); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 	return l, nil
 }
 
-func (l *Ledger) reopen() error {
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+// Le journal contient une entrée JSON par ligne. Après une interruption,
+// seule la dernière ligne peut manquer de fin. Ne jamais coller la prochaine
+// entrée à ce fragment, ni compacter un journal lu à moitié.
+func (l *Ledger) read() error {
+	r := bufio.NewReaderSize(l.file, maxLine)
+	for {
+		line, err := r.ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if len(line) == 0 {
+			return nil
+		}
+		var e Entry
+		if json.Unmarshal(line, &e) == nil && e.ID != "" {
+			if err := e.validate(); err != nil {
+				return err
+			}
+			l.apply(e)
+		}
+		if err != nil {
+			_, err = l.file.WriteString("\n")
+			return err
+		}
 	}
-	l.file = f
+}
+
+func (e Entry) validate() error {
+	if e.Path != "" && !dataPath(e.Path) || e.Want != "" && !dataPath(e.Want) {
+		return errInvalidPath
+	}
 	return nil
 }
 
@@ -97,9 +114,15 @@ func (l *Ledger) Put(e Entry) error {
 }
 
 func (l *Ledger) put(e Entry) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
+	}
+	if len(line) >= maxLine {
+		return bufio.ErrBufferFull
 	}
 	if _, err := l.file.Write(append(line, '\n')); err != nil {
 		return err
@@ -141,6 +164,9 @@ func (l *Ledger) IDs() []string {
 }
 
 func (l *Ledger) Place(id, want string, suffixes ...string) (string, error) {
+	if !dataPath(want) {
+		return "", errInvalidPath
+	}
 	if len(suffixes) == 0 {
 		suffixes = []string{""}
 	}
@@ -223,14 +249,14 @@ func (l *Ledger) Close() error {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	var doc bytes.Buffer
-	for _, id := range ids {
-		line, err := json.Marshal(l.entries[id])
-		if err != nil {
-			return err
+	return localfile.Stream(l.path, time.Time{}, func(w io.Writer) error {
+		buf := bufio.NewWriter(w)
+		enc := json.NewEncoder(buf)
+		for _, id := range ids {
+			if err := enc.Encode(l.entries[id]); err != nil {
+				return err
+			}
 		}
-		doc.Write(line)
-		doc.WriteByte('\n')
-	}
-	return localfile.Publish(l.path, doc.Bytes(), time.Time{})
+		return buf.Flush()
+	})
 }

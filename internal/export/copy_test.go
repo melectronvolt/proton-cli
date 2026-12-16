@@ -63,3 +63,31 @@ func TestARunKilledBeforeItNamedTheAccountLeavesACopy(t *testing.T) {
 		t.Errorf("a directory holding only the copy's own state = %v", err)
 	}
 }
+
+func TestReopeningCopyKeepsUserFilesAndRejectsLinks(t *testing.T) {
+	root := t.TempDir()
+	c, err := Open(root, "user", "you@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	keep := filepath.Join(root, ".proton-cli-notes.txt")
+	if err := os.WriteFile(keep, []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Open(root, "user", "you@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := os.Stat(keep); err != nil {
+		t.Error(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "drive")); err != nil {
+		t.Skip(err)
+	}
+	if c, err := Open(root, "user", "you@example.org"); err == nil {
+		c.Close()
+		t.Fatal("link in export accepted")
+	}
+}

@@ -87,7 +87,7 @@ func Stamp(path string, modified time.Time) error {
 }
 
 func Holds(path string, size int64, modified time.Time) bool {
-	fi, err := os.Stat(path)
+	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || modified.IsZero() {
 		return false
 	}
@@ -98,21 +98,25 @@ func Holds(path string, size int64, modified time.Time) bool {
 	return gap < 2*time.Second && gap > -2*time.Second
 }
 
+// Sweep ne visite que le dossier technique, sans descendre dans les données.
 func Sweep(dir string) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, d := range entries {
+		if ok, _ := filepath.Match(tempPattern, d.Name()); ok && d.Type().IsRegular() {
+			if err := root.Remove(d.Name()); err != nil {
+				return err
 			}
-			return err
 		}
-		if d.Type().IsRegular() {
-			if ok, _ := filepath.Match(tempPattern, d.Name()); ok {
-				return os.Remove(path)
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func EnsureDir(dir string) error {
@@ -122,7 +126,7 @@ func EnsureDir(dir string) error {
 		}
 		return nil
 	}
-	return os.MkdirAll(dir, 0o755)
+	return os.MkdirAll(dir, 0o700)
 }
 
 const maxSuffix = 1000

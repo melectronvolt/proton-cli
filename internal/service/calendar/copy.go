@@ -175,7 +175,7 @@ func (copyPart) compare(c *export.Copy, ledger *export.Ledger, cal Calendar, eve
 
 func (copyPart) write(c *export.Copy, ledger *export.Ledger, f calendarFile) error {
 	file, _ := ledger.Get(fileKey(f.cal.ID))
-	if err := localfile.Publish(c.Path(file.Path), []byte(f.text), time.Time{}); err != nil {
+	if err := c.Publish(file.Path, []byte(f.text), time.Time{}); err != nil {
 		return err
 	}
 	return ledger.Put(export.Entry{ID: fileKey(f.cal.ID), Path: file.Path, Want: file.Want})

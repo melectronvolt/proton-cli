@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/export"
-	"github.com/roman-16/proton-cli/internal/localfile"
 	"github.com/roman-16/proton-cli/internal/progress"
 	"github.com/roman-16/proton-cli/internal/vcard"
 )
@@ -101,7 +100,7 @@ func (p copyPart) Run(ctx context.Context, c *export.Copy, sink progress.Sink) (
 	progress.Counting(sink, "contacts")
 	sink.Start(int64(len(cards)), "Exporting contacts")
 	defer sink.Done()
-	if err := localfile.Publish(c.Path(now), []byte(doc.String()), time.Time{}); err != nil {
+	if err := c.Publish(now, []byte(doc.String()), time.Time{}); err != nil {
 		return res, err
 	}
 	sink.Add(int64(len(cards)))

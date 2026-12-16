@@ -14,7 +14,6 @@ import (
 
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/export"
-	"github.com/roman-16/proton-cli/internal/localfile"
 	"github.com/roman-16/proton-cli/internal/passfile"
 	"github.com/roman-16/proton-cli/internal/progress"
 )
@@ -94,19 +93,12 @@ func (p copyPart) Run(ctx context.Context, c *export.Copy, sink progress.Sink) (
 	progress.Counting(sink, "items")
 	sink.Start(int64(plan.Items()), "Exporting pass")
 	defer sink.Done()
-	if err := localfile.EnsureDir(filepath.Dir(c.Path(now))); err != nil {
-		return res, err
-	}
-	tmp, err := localfile.Temp(filepath.Dir(c.Path(now)))
-	if err != nil {
-		return res, err
-	}
-	err = localfile.CommitTo(tmp, func(w io.Writer) (string, time.Time, error) {
+	err = c.Stream(now, time.Time{}, func(w io.Writer) error {
 		err := p.s.WriteArchive(ctx, w, plan, p.passphrase, nil)
 		if previous != nil {
 			_ = previous.Close()
 		}
-		return c.Path(now), time.Time{}, err
+		return err
 	})
 	if err != nil {
 		return res, err
