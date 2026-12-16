@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -368,6 +370,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Contact, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Contact.ID != id {
+		return nil, fmt.Errorf("the service did not return the requested contact")
+	}
 	c, err := openContact(r.Contact.ID, r.Contact.Cards, u)
 	if err != nil {
 		return nil, u.Explain(err, "contact", sealedCard(r.Contact.Cards))
@@ -398,6 +403,9 @@ func sealedCard(raw []map[string]any) *gopenpgp.PGPMessage {
 // signed card and which the clear one is known here and nowhere later; both are
 // kept apart for the readers and writers that need them by type.
 func openContact(id string, raw []map[string]any, u *keys.Unlocked) (Contact, error) {
+	if id == "" || len(raw) == 0 {
+		return Contact{}, fmt.Errorf("missing contact ID or contact cards")
+	}
 	cards, verdicts, err := pgp.DecryptCardsRaw(raw, u.UserKR, u.UserKR, nil)
 	if err != nil {
 		return Contact{}, err
@@ -719,8 +727,18 @@ func (s *Service) Import(ctx context.Context, documents []string, opts ImportOpt
 			ct := answer.Contact
 			res.Imported = append(res.Imported, ct.ID)
 			for _, e := range ct.ContactEmails {
-				for _, name := range offer.groups[canonicalEmail(e.Email)] {
+				if e.ID == "" {
+					continue
+				}
+				addr := canonicalEmail(e.Email)
+				for _, name := range offer.groups[addr] {
 					wanted[name] = append(wanted[name], e.ID)
+				}
+				delete(offer.groups, addr)
+			}
+			for _, names := range offer.groups {
+				for _, name := range names {
+					res.GroupsFailed = append(res.GroupsFailed, GroupFailure{Name: name, Reason: "Proton returned no ID for the address"})
 				}
 			}
 		}
@@ -832,8 +850,7 @@ type Duplicate struct {
 // called the same thing, and no address book should quietly fold them together.
 // Two entries reachable at one address are one person.
 //
-// Addresses are compared canonically, so the same mailbox written two ways -
-// case, or the dots Gmail ignores - is recognised as one.
+// Comparer sans tenir compte de la casse. Garder les points et les suffixes.
 func Duplicates(all []Contact) []Duplicate {
 	byEmail := map[string][]Contact{}
 	order := []string{}
@@ -888,16 +905,62 @@ func canonicalEmail(raw string) string {
 	return strings.ToLower(strings.TrimSpace(addr))
 }
 
-// Merge folds a set of duplicates into the first of them and deletes the rest.
-//
-// The survivor keeps its own identity, so anything referring to it - a group, a
-// pinned key - still does afterwards. Everything the others had that it did not
-// is added; nothing it already had is overwritten, because the kept contact is
-// the one the user chose to keep.
-func (s *Service) Merge(ctx context.Context, group Duplicate) (string, error) {
-	if len(group.Contacts) < 2 {
-		return "", fmt.Errorf("nothing to merge")
+// Merge traite les doublons en trois temps. On écrit les fiches retenues,
+// puis on redonne à chaque adresse ses groupes. On ne supprime les autres
+// fiches qu'après relecture des adresses et des groupes sur le serveur.
+func (s *Service) Merge(ctx context.Context, groups []Duplicate) error {
+	owners := map[string]string{}
+	var drop []string
+	for _, g := range groups {
+		if len(g.Contacts) < 2 {
+			return fmt.Errorf("nothing to merge")
+		}
+		keep := g.Contacts[0].ID
+		for _, ct := range g.Contacts {
+			if ct.ID == "" || owners[ct.ID] != "" {
+				return fmt.Errorf("missing or repeated contact in a merge")
+			}
+			owners[ct.ID] = keep
+			if ct.ID != keep {
+				drop = append(drop, ct.ID)
+			}
+		}
 	}
+	if len(drop) == 0 {
+		return nil
+	}
+	before, err := s.contactEmails(ctx, url.Values{})
+	if err != nil {
+		return err
+	}
+	// Un doublon partage au moins une adresse. Si une fiche manque dans
+	// le relevé, ses groupes ne peuvent pas être transférés avec certitude.
+	seen := map[string]bool{}
+	for _, a := range before {
+		if owners[a.ContactID] != "" && a.Email != "" {
+			seen[a.ContactID] = true
+		}
+	}
+	if len(seen) != len(owners) {
+		return fmt.Errorf("incomplete contact list, merge cancelled")
+	}
+	for _, g := range groups {
+		if err := s.writeMerged(ctx, g); err != nil {
+			return err
+		}
+	}
+	if err := s.mergeLabels(ctx, owners, before); err != nil {
+		return err
+	}
+	for part := range slices.Chunk(drop, contactsPageSize) {
+		if err := s.Delete(ctx, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) writeMerged(ctx context.Context, group Duplicate) error {
 	keep := group.Contacts[0]
 	merged := mergeCards(group.Contacts)
 
@@ -907,7 +970,7 @@ func (s *Service) Merge(ctx context.Context, group Duplicate) (string, error) {
 	}
 	kr, err := s.writeKey(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	previous := make([]vcard.Signed, 0, len(group.Contacts))
 	for _, ct := range group.Contacts {
@@ -918,22 +981,9 @@ func (s *Service) Merge(ctx context.Context, group Duplicate) (string, error) {
 		vcard.BuildEncrypted(merged.encrypted),
 		vcard.BuildClear(signed, vcard.StoredMembership(keep.signed, keep.clear)))
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := s.C.Decode(ctx, contactWrite(keep.ID, stored), nil); err != nil {
-		return "", err
-	}
-
-	// The survivor is written before the others are removed, so a failure
-	// between the two leaves duplicates rather than losing anything.
-	var drop []string
-	for _, ct := range group.Contacts[1:] {
-		drop = append(drop, ct.ID)
-	}
-	if err := s.Delete(ctx, drop); err != nil {
-		return keep.ID, err
-	}
-	return keep.ID, nil
+	return s.C.Decode(ctx, contactWrite(keep.ID, stored), nil)
 }
 
 // mergedContact is what a set of duplicates amounts to.

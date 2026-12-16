@@ -107,7 +107,7 @@ proton contacts merge
 
 Contacts are duplicates when they share an **email address**, compared without regard to case. Sharing only a name is not enough, since people are routinely called the same thing.
 
-The oldest contact of each set is kept, so groups and trusted keys that refer to it keep working. Fields from the others are added, and nothing is overwritten.
+The first contact in each set is kept. Lists are combined. For a single value such as a birthday, the first available value wins. The command checks the addresses and their groups before deleting duplicates. If the check fails, the combined cards may already have been written. List the contacts again before retrying.
 
 ## Import and export
 

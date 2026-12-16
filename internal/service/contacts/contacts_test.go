@@ -81,7 +81,7 @@ func (d *contactDoer) Decode(_ context.Context, r proton.Request, out any) error
 	case strings.HasSuffix(r.Path, "/contacts/emails"):
 		payload = map[string]any{"ContactEmails": d.emails}
 	default: // GET a contact by id
-		payload = map[string]any{"Contact": map[string]any{"Cards": d.cards}}
+		payload = map[string]any{"Contact": map[string]any{"ID": "c1", "Cards": d.cards}}
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -656,11 +656,15 @@ func TestMergeCardsDeduplicatesAddressesByCase(t *testing.T) {
 // the labels, the address listing, the batch add, and the labelling. It records
 // what was labelled so a test can ask where an import put the addresses.
 type bookDoer struct {
-	groups   []map[string]any
-	emails   []map[string]any
-	contact  []map[string]any
-	created  []string
-	labelled map[string][]string
+	groups         []map[string]any
+	emails         []map[string]any
+	contact        []map[string]any
+	created        []string
+	labelled       map[string][]string
+	deleted        []string
+	ignoreLabels   bool
+	failCreation   bool
+	omitAddressIDs bool
 }
 
 func (d *bookDoer) Do(_ context.Context, _ proton.Request) (*proton.Response, error) {
@@ -673,6 +677,9 @@ func (d *bookDoer) Decode(_ context.Context, r proton.Request, out any) error {
 	case r.Method == "GET" && r.Path == "/core/v4/labels":
 		payload = map[string]any{"Labels": d.groups}
 	case r.Method == "POST" && r.Path == "/core/v4/labels":
+		if d.failCreation {
+			return fmt.Errorf("creation refused")
+		}
 		name, _ := r.Body.(map[string]any)["Name"].(string)
 		id := "group-" + name
 		d.groups = append(d.groups, map[string]any{"ID": id, "Name": name, "Color": "#8080FF"})
@@ -690,6 +697,9 @@ func (d *bookDoer) Decode(_ context.Context, r proton.Request, out any) error {
 					continue
 				}
 				for j, e := range vcard.Values(card.Data, "EMAIL") {
+					if d.omitAddressIDs {
+						continue
+					}
 					addresses = append(addresses, map[string]any{"ID": fmt.Sprintf("e%d-%d", i, j), "Email": e})
 				}
 			}
@@ -705,7 +715,17 @@ func (d *bookDoer) Decode(_ context.Context, r proton.Request, out any) error {
 		if d.labelled == nil {
 			d.labelled = map[string][]string{}
 		}
-		d.labelled[body["LabelID"].(string)] = body["ContactEmailIDs"].([]string)
+		label, ids := body["LabelID"].(string), body["ContactEmailIDs"].([]string)
+		d.labelled[label] = ids
+		for _, e := range d.emails {
+			if !d.ignoreLabels && slices.Contains(ids, e["ID"].(string)) {
+				groups, _ := e["LabelIDs"].([]string)
+				e["LabelIDs"] = append(groups, label)
+			}
+		}
+		return nil
+	case r.Method == "PUT" && r.Path == "/contacts/v4/contacts/delete":
+		d.deleted = append(d.deleted, r.Body.(map[string]any)["IDs"].([]string)...)
 		return nil
 	case r.Method == "GET":
 		payload = map[string]any{"Contact": map[string]any{"ID": "c1", "Cards": d.contact}}
@@ -720,6 +740,45 @@ func (d *bookDoer) Decode(_ context.Context, r proton.Request, out any) error {
 		return nil
 	}
 	return json.Unmarshal(b, out)
+}
+
+func TestAnEmptyResponseCannotReplaceACard(t *testing.T) {
+	d := &contactDoer{}
+	svc := New(d, testKeys(&keys.Unlocked{UserKR: testKeyRing(t)}))
+	if _, err := svc.Update(t.Context(), "c1", NewContact{Name: "New"}); err == nil || d.putBody != nil {
+		t.Error("empty contact was rewritten")
+	}
+}
+
+func TestImportUsesExistingGroupsWhenOneCreationFails(t *testing.T) {
+	d := &bookDoer{groups: []map[string]any{{"ID": "work", "Name": "Work"}}, failCreation: true}
+	svc := New(d, testKeys(&keys.Unlocked{UserKR: testKeyRing(t)}))
+	res := &ImportResult{}
+	svc.applyGroups(t.Context(), map[string][]string{"Work": {"a"}, "Other": {"b"}}, "#123456", res)
+	if !slices.Equal(d.labelled["work"], []string{"a"}) || len(res.GroupsFailed) != 1 || res.GroupsFailed[0].Name != "Other" {
+		t.Error("the existing group was also lost")
+	}
+}
+
+func TestMergeKeepsGroupsOrStopsBeforeDeletion(t *testing.T) {
+	for _, ignore := range []bool{false, true} {
+		d := &bookDoer{ignoreLabels: ignore, emails: []map[string]any{
+			{"ID": "first", "ContactID": "keep", "Email": "a@example.org", "LabelIDs": []string{"work"}},
+			{"ID": "second", "ContactID": "drop", "Email": "A@example.org", "LabelIDs": []string{"club"}},
+			{"ID": "unrelated", "ContactID": "other", "Email": "a@example.org", "LabelIDs": []string{"private"}},
+		}}
+		svc := New(d, testKeys(&keys.Unlocked{UserKR: testKeyRing(t)}))
+		card := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Name\r\nEMAIL:a@example.org\r\nEND:VCARD"
+		g := Duplicate{Contacts: []Contact{{ID: "keep", Cards: []string{card}}, {ID: "drop", Cards: []string{card}}}}
+		err := svc.Merge(t.Context(), []Duplicate{g})
+		if ignore {
+			if err == nil || len(d.deleted) > 0 {
+				t.Error("deleted despite a missing group")
+			}
+		} else if err != nil || !slices.Equal(d.deleted, []string{"drop"}) || len(d.labelled) != 1 || !slices.Equal(d.labelled["club"], []string{"first"}) {
+			t.Errorf("wrong contacts or groups: deleted=%v labelled=%v err=%v", d.deleted, d.labelled, err)
+		}
+	}
 }
 
 // An import puts each address in the groups the file gave it - the group of a
@@ -758,6 +817,16 @@ func TestImportPutsAddressesInTheGroupsTheFileNames(t *testing.T) {
 	// own importer, and says nothing about it.
 	if len(res.GroupsFailed) != 0 {
 		t.Errorf("a card with no address was reported as a failure: %v", res.GroupsFailed)
+	}
+}
+
+func TestMissingAddressIDsAreReported(t *testing.T) {
+	d := &bookDoer{omitAddressIDs: true}
+	svc := New(d, testKeys(&keys.Unlocked{UserKR: testKeyRing(t)}))
+	file := []string{"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob\r\nUID:u2\r\nEMAIL:bob@example.com\r\nCATEGORIES:Work\r\nEND:VCARD"}
+	res, err := svc.Import(t.Context(), file, ImportOptions{Groups: true})
+	if err != nil || len(res.GroupsFailed) != 1 || res.GroupsFailed[0].Name != "Work" || len(d.labelled) != 0 {
+		t.Errorf("incomplete group was not reported: %v, %v", res, err)
 	}
 }
 

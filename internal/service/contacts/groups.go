@@ -2,6 +2,7 @@ package contacts
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"slices"
 	"sort"
@@ -41,6 +42,9 @@ func (s *Service) GroupCreate(ctx context.Context, name, color string) (string, 
 		Body: map[string]any{"Name": name, "Color": color, "Type": 2},
 	}, &r); err != nil {
 		return "", err
+	}
+	if r.Label.ID == "" {
+		return "", fmt.Errorf("the service returned no group ID")
 	}
 	return r.Label.ID, nil
 }
@@ -161,7 +165,7 @@ func (s *Service) groupsNamed(ctx context.Context, names []string, color string)
 		}
 		id, err := s.GroupCreate(ctx, name, color)
 		if err != nil {
-			return nil, created, err
+			return ids, created, err
 		}
 		ids[name] = id
 		created = append(created, name)
@@ -374,4 +378,50 @@ func (s *Service) GroupRemoveEmails(ctx context.Context, groupID string, emailID
 		Method: "PUT", Path: "/contacts/v4/contacts/emails/unlabel",
 		Body: map[string]any{"LabelID": groupID, "ContactEmailIDs": emailIDs},
 	}, nil)
+}
+
+// Les groupes appartiennent aux adresses. L'identifiant d'une adresse peut
+// changer pendant la fusion, donc la retrouver par fiche ET par adresse.
+func (s *Service) mergeLabels(ctx context.Context, owners map[string]string, before []ContactEmail) error {
+	type address struct{ contact, email string }
+	for round := 0; round < 2; round++ {
+		after, err := s.contactEmails(ctx, url.Values{})
+		if err != nil {
+			return err
+		}
+		current := map[address]ContactEmail{}
+		for _, a := range after {
+			if owners[a.ContactID] == a.ContactID && a.ContactID != "" {
+				current[address{a.ContactID, canonicalEmail(a.Email)}] = a
+			}
+		}
+		missing := map[string][]string{}
+		for _, a := range before {
+			keep, ok := owners[a.ContactID]
+			if !ok {
+				continue
+			}
+			dest := current[address{keep, canonicalEmail(a.Email)}]
+			if dest.ID == "" {
+				return fmt.Errorf("merged contact is missing an address, duplicates kept")
+			}
+			for _, label := range a.Groups {
+				if !slices.Contains(dest.Groups, label) {
+					missing[label] = append(missing[label], dest.ID)
+				}
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if round == 1 {
+			break
+		}
+		for label, addresses := range missing {
+			if err := s.GroupAddEmails(ctx, label, dedupe(addresses)); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("group membership not confirmed, duplicates kept")
 }
