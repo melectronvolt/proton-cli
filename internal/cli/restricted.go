@@ -17,7 +17,7 @@ func (g *globalFlags) checkRestricted(cmd *cobra.Command) error {
 	if g.yes && g.dryRun {
 		return errs.Problemf("Choose either --yes or --dry-run.").Exit(6)
 	}
-	if cmd.CommandPath() == "proton account login" {
+	if cmd.CommandPath() == kit.Program+" account login" {
 		qr, _ := cmd.Flags().GetBool("qr")
 		if !qr {
 			return errs.Problemf("Use proton account login --qr in a private terminal.").Exit(6)
@@ -26,7 +26,8 @@ func (g *globalFlags) checkRestricted(cmd *cobra.Command) error {
 	}
 	switch cmd.Name() {
 	case "list", "get", "count", "watch", "generate", "totp":
-		if !kit.Mutating[cmd.Name()] {
+		// Seul le suivi des index écrit sur le disque.
+		if !kit.Mutating[cmd.Name()] && cmd.CommandPath() != kit.Program+" index watch" {
 			return nil
 		}
 	}

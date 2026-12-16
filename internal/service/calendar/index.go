@@ -472,13 +472,12 @@ func (s *Service) indexedEvents(ctx context.Context, calendarIDs []string) ([]st
 		}
 		return nil, false
 	}
-	x, err := s.openIndex(ctx)
+	x, err := search.ForQuery(ctx, s.index, search.AppCalendar, s.openIndex)
 	if err != nil {
 		slog.DebugContext(ctx, "calendar: the index could not be opened, so Proton answered",
 			"kind", string(skip.KindCalendar), "reason", string(skip.Unreadable), "error", err)
 		return nil, false
 	}
-	x.syncBeforeRead(ctx)
 	if !x.log.State.Complete || x.log.State.Stale {
 		return nil, false
 	}
@@ -500,22 +499,6 @@ func (s *Service) indexedEvents(ctx context.Context, calendarIDs []string) ([]st
 		out = append(out, in.event())
 	}
 	return out, true
-}
-
-func (x *indexSession) syncBeforeRead(ctx context.Context) {
-	lock, err := x.s.index.Claim()
-	if err != nil {
-		slog.DebugContext(ctx, "calendar: the index was busy, so it was read as it stands",
-			"kind", string(skip.KindCalendar), "reason", string(skip.Unreadable), "error", err)
-		return
-	}
-	defer lock.Release()
-	if _, err := x.Sync(ctx); err != nil {
-		// Recorded and not counted: what is indexed is still every event the last
-		// catch-up saw, and the answer covers what it covered before.
-		slog.DebugContext(ctx, "calendar: the index could not be brought up to date",
-			"kind", string(skip.KindCalendar), "reason", string(skip.Unreadable), "error", err)
-	}
 }
 
 func (s *Service) EventsSearch(ctx context.Context, calendarIDs []string, w ical.Window, keyword string) ([]Event, error) {

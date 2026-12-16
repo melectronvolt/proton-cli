@@ -51,7 +51,7 @@ func (s *Service) searchable(ctx context.Context, opts ListOptions) ([]stored, C
 	if !opts.Narrowed() || !s.Indexed() {
 		return nil, Coverage{}, false
 	}
-	x, err := s.openIndex(ctx)
+	x, err := search.ForQuery(ctx, s.index, search.AppMail, s.openIndex)
 	if err != nil {
 		// Recorded and not counted: nothing is missing from the answer, because
 		// Proton answers the same question. What the reader loses is bodies, and
@@ -60,7 +60,6 @@ func (s *Service) searchable(ctx context.Context, opts ListOptions) ([]stored, C
 			"kind", string(skip.KindMessage), "reason", string(skip.Unreadable), "error", err)
 		return nil, Coverage{}, false
 	}
-	x.syncBeforeSearch(ctx)
 	in := x.records(ctx)
 	status := x.Status()
 	cover := Coverage{
@@ -78,23 +77,6 @@ func bodiesIn(in []stored) int {
 		}
 	}
 	return bodies
-}
-
-func (x *indexSession) syncBeforeSearch(ctx context.Context) {
-	lock, err := x.s.index.Claim()
-	if err != nil {
-		slog.DebugContext(ctx, "mail: the index was busy, so the search read it as it stands",
-			"kind", string(skip.KindMessage), "reason", string(skip.Unreadable), "error", err)
-		return
-	}
-	defer lock.Release()
-	if _, err := x.syncIndex(ctx); err != nil {
-		// Recorded and not counted: the index is a copy, so a catch-up that
-		// failed costs whatever changed since the last one and nothing that was
-		// there before. The answer says how much of the mailbox it covers.
-		slog.DebugContext(ctx, "mail: the index could not be brought up to date",
-			"kind", string(skip.KindMessage), "reason", string(skip.Unreadable), "error", err)
-	}
 }
 
 func matching(in []stored, opts ListOptions) []stored {

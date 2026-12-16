@@ -168,6 +168,7 @@ func newApp(opts Options, newClient func(proton.Options) *proton.Client) (*App, 
 	a.zone.name = opts.Zone
 	adoptZone(opts.Zone)
 	a.Index = search.New(indexDir(profileName), a.UserID, a.indexKeys)
+	a.Index.Preview = opts.DryRun
 	a.Account = account.New(c, a.Unlock)
 	a.Mail = mail.New(c, a.Unlock)
 	a.Mail.SetIndex(a.Index)

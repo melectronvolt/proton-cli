@@ -199,7 +199,11 @@ func (l *Log) Append(recs ...Record) error {
 	defer func() { _ = f.Close() }()
 	// A torn tail from an interrupted write is cut before anything is added, so
 	// the records after it are not stranded behind a frame nothing can read.
-	if size, err := f.Seek(0, 2); err == nil && size > l.parsed {
+	size, err := f.Seek(0, 2)
+	if err != nil {
+		return err
+	}
+	if size > l.parsed {
 		if err := f.Truncate(l.parsed); err != nil {
 			return err
 		}
@@ -336,9 +340,13 @@ func (l *Log) frames(recs []Record) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		frame := make([]byte, frameLen)
-		binary.BigEndian.PutUint32(frame, uint32(len(sealed)))
-		buf = append(append(buf, frame...), sealed...)
+		// Appliquer aussi à l'écriture la limite imposée à la relecture.
+		// Sinon un seul élément rendrait toute la suite illisible.
+		if len(sealed) > maxRecord {
+			return nil, fmt.Errorf("search: index record exceeds %d bytes", maxRecord)
+		}
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(sealed)))
+		buf = append(buf, sealed...)
 	}
 	return buf, nil
 }

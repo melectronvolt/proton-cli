@@ -1010,14 +1010,19 @@ func (s *Service) indexedTree(ctx context.Context, dc *Context, prefix string, t
 	if !status.Complete || status.Stale || status.Volume != dc.VolumeID {
 		return nil, Coverage{Unfinished: true}, false
 	}
-	x, err := s.openIndex(ctx)
+	x, err := search.ForQuery(ctx, s.index, search.AppDrive, func(ctx context.Context) (*indexSession, error) {
+		x, err := s.openIndex(ctx)
+		if err == nil {
+			x.dc = dc
+		}
+		return x, err
+	})
 	if err != nil {
 		slog.DebugContext(ctx, "drive: the index could not be opened, so the tree was walked",
 			"kind", string(skip.KindVolume), "reason", string(skip.Unreadable), "error", err)
 		return nil, Coverage{Unfinished: true}, false
 	}
-	x.dc = dc
-	x.syncBeforeRead(ctx)
+
 	// What the catch-up found out about the index counts as much as what the file
 	// said before it: one that has just been told it owes a reading of the tree
 	// answers for nothing.
@@ -1041,24 +1046,4 @@ func (s *Service) indexedTree(ctx context.Context, dc *Context, prefix string, t
 	}
 	status = x.Status()
 	return out, Coverage{Indexed: true, Texts: status.Texts, Read: status.Bodies}, true
-}
-
-// syncBeforeRead brings the index up to date before it is read, so an answer is
-// never older than the command that asked for it. A directory another run is
-// writing to is left alone: whatever holds it is keeping the index current.
-func (x *indexSession) syncBeforeRead(ctx context.Context) {
-	lock, err := x.s.index.Claim()
-	if err != nil {
-		slog.DebugContext(ctx, "drive: the index was busy, so it was read as it stands",
-			"kind", string(skip.KindVolume), "reason", string(skip.Unreadable), "error", err)
-		return
-	}
-	defer lock.Release()
-	if _, err := x.Sync(ctx); err != nil {
-		// Recorded and not counted: what the index holds is still every item the
-		// last catch-up saw, and the tree it answers with says as much as it did
-		// before this run started.
-		slog.DebugContext(ctx, "drive: the index could not be brought up to date",
-			"kind", string(skip.KindVolume), "reason", string(skip.Unreadable), "error", err)
-	}
 }

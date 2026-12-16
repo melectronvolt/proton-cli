@@ -46,6 +46,9 @@ func (s *Store) indexKey(ctx context.Context) ([]byte, error) {
 		s.key = key
 		return key, nil
 	case errors.Is(err, os.ErrNotExist):
+		if s.Preview || s.hasFiles() {
+			return nil, errors.New("search: index key missing, restore the key or rebuild the indexes")
+		}
 		return s.newKey(rings)
 	default:
 		return nil, err

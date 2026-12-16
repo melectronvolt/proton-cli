@@ -49,6 +49,17 @@ func TestRestrictedSurface(t *testing.T) {
 		}
 	}
 	visit(root)
+	// La surveillance des index modifie la copie locale à chaque sondage.
+	t.Setenv("PROTON_API_URL", "")
+	watch, _, err := root.Find([]string{"index", "watch"})
+	if err != nil || (&globalFlags{}).checkRestricted(watch) == nil {
+		t.Fatal("index watch can write without approval")
+	}
+	for _, g := range []globalFlags{{dryRun: true}, {yes: true}} {
+		if err := g.checkRestricted(watch); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestRestrictedRefusals(t *testing.T) {

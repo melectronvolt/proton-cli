@@ -41,6 +41,7 @@ var ErrNotIndexed = errors.New("search: no index for this app")
 var ErrOtherAccount = errors.New("search: the index belongs to another account")
 
 type Store struct {
+	Preview bool // Une simulation utilise la copie existante sans la mettre à jour.
 	dir     string
 	account func() string
 	unlock  Unlock
@@ -126,33 +127,42 @@ func (s *Store) bytes(app App) int64 {
 	return total
 }
 
-func (s *Store) Delete(app App) error {
-	for _, p := range []string{s.logPath(app), s.statePath(app)} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+// Une construction interrompue peut laisser un journal sans son résumé.
+// Tant qu'un de ces fichiers existe, conserver la clé qui permet de le lire.
+func (s *Store) hasFiles() bool {
+	for _, app := range Apps {
+		for _, path := range []string{s.logPath(app), s.statePath(app)} {
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
 		}
 	}
-	left, err := s.List()
+	return false
+}
+
+func (s *Store) Delete(apps ...App) error {
+	lock, err := s.Claim()
 	if err != nil {
 		return err
 	}
-	if len(left) > 0 {
+	defer lock.Release()
+	for _, app := range apps {
+		for _, p := range []string{s.logPath(app), s.statePath(app)} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if len(apps) == 0 || s.hasFiles() {
 		return nil
 	}
 	if err := os.Remove(s.keyPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Remove(s.lockPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.Remove(s.dir); err != nil && !errors.Is(err, os.ErrNotExist) && !isNotEmpty(err) {
-		return err
-	}
+	s.key = nil
+	// Garder le fichier de verrouillage. Le supprimer permettrait à un
+	// autre processus de créer son propre verrou avant la fin de l'opération.
 	return nil
-}
-
-func isNotEmpty(err error) bool {
-	return errors.Is(err, os.ErrExist) || strings.Contains(err.Error(), "not empty")
 }
 
 func (s *Store) mine(st State) error {

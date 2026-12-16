@@ -365,3 +365,112 @@ func TestDeletingOneIndexLeavesTheOthers(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexRemovalWaitsForWritersAndForgetsTheKey(t *testing.T) {
+	s := testStore(t)
+	l, err := s.Load(t.Context(), AppMail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Save(1); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := s.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if err := s.Delete(AppMail); err != localfile.ErrBusy || !s.Exists(AppMail) {
+		t.Fatalf("delete during watch: %v", err)
+	}
+	lock.Release()
+	if err := s.Delete(AppMail); err != nil {
+		t.Fatal(err)
+	}
+	if s.key != nil {
+		t.Fatal("deleted key still cached")
+	}
+	if _, err := s.Load(t.Context(), AppMail); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.keyPath()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMissingKeyDoesNotReplaceAnExistingIndex(t *testing.T) {
+	s := testStore(t)
+	l, err := s.Load(t.Context(), AppMail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(record(t, "a", "first")); err != nil {
+		t.Fatal(err)
+	}
+	// Un arrêt entre Append et Save laisse le journal sans résumé.
+	if err := os.Remove(s.keyPath()); err != nil {
+		t.Fatal(err)
+	}
+	s.key = nil
+	if _, err := s.Load(t.Context(), AppCalendar); err == nil {
+		t.Fatal("created a new key over an interrupted index")
+	}
+	if _, err := os.Stat(s.keyPath()); !os.IsNotExist(err) {
+		t.Fatal("key was replaced")
+	}
+}
+
+type queryProbe struct {
+	Session
+	synced bool
+}
+
+func (q *queryProbe) Sync(context.Context) (Result, error) {
+	q.synced = true
+	return Result{}, nil
+}
+
+func TestQueryLocksBeforeOpeningAndSkipsPreviewWrites(t *testing.T) {
+	s := testStore(t)
+	l, err := s.Load(t.Context(), AppMail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Save(1); err != nil {
+		t.Fatal(err)
+	}
+	other := New(s.Dir(), s.account, s.unlock)
+	for _, mode := range []string{"preview", "busy", "normal"} {
+		t.Run(mode, func(t *testing.T) {
+			s.Preview = mode == "preview"
+			if mode == "busy" {
+				writer, err := other.Claim()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Release()
+			}
+			q, err := ForQuery(t.Context(), s, AppMail, func(context.Context) (*queryProbe, error) {
+				if !s.Preview {
+					lock, err := other.Claim()
+					defer lock.Release()
+					if err != localfile.ErrBusy {
+						t.Fatal("no lock while opening")
+					}
+				}
+				return &queryProbe{}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if q.synced != (mode == "normal") {
+				t.Fatalf("sync = %t", q.synced)
+			}
+			if s.Preview {
+				if _, err := os.Stat(s.lockPath()); !os.IsNotExist(err) {
+					t.Fatal("preview created a lock")
+				}
+			}
+		})
+	}
+}

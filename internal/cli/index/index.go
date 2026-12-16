@@ -263,6 +263,9 @@ func watchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if c.App.DryRun {
+				return preview(c, parts)
+			}
 			lock, err := claim(c)
 			if err != nil {
 				return err
@@ -401,12 +404,11 @@ func deleteCmd() *cobra.Command {
 				Name:   onlyApp(gone),
 				Detail: "(" + units.Size(size(gone)) + ")",
 			}, func() error {
+				apps := make([]search.App, 0, len(gone))
 				for _, index := range gone {
-					if err := c.App.Index.Delete(index.App); err != nil {
-						return err
-					}
+					apps = append(apps, index.App)
 				}
-				return nil
+				return c.App.Index.Delete(apps...)
 			})
 		}),
 	}
