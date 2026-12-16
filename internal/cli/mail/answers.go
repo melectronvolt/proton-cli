@@ -6,15 +6,27 @@ import (
 	"slices"
 	"time"
 
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/cli/kit"
 	calsvc "github.com/roman-16/proton-cli/internal/service/calendar"
 	mailsvc "github.com/roman-16/proton-cli/internal/service/mail"
 	"github.com/roman-16/proton-cli/internal/ui"
 )
 
+func invitationNote() string {
+	if buildmode.Restricted {
+		return "Reading a reply leaves the calendar unchanged."
+	}
+	return "Reading somebody's answer to an invitation you sent records it on your event."
+}
+
 const unreadInvitation = "The invitation attached to a message would not open, so the answer in it is not on the event."
 
 func recordAnswers(c *kit.Invocation, msgs []mailsvc.Full) error {
+	// Reading a message must not silently edit a calendar.
+	if buildmode.Restricted {
+		return nil
+	}
 	ordered := slices.Clone(msgs)
 	slices.SortStableFunc(ordered, func(a, b mailsvc.Full) int { return cmp.Compare(a.Time, b.Time) })
 	for i := range ordered {

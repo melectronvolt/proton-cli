@@ -81,7 +81,7 @@ func convGetCmd() *cobra.Command {
 			"While `mail settings set image-proxy` is on, links come without their\n" +
 			"tracking and each message's Links line counts the ones that had some.\n" +
 			"`--render raw` prints the bodies as they were sent.\n\n" +
-			"Reading somebody's answer to an invitation you sent records it on your event.",
+			invitationNote(),
 		RunE: kit.Run([]kit.Step{kit.StepExpand}, func(c *kit.Invocation) error {
 			shape, err := render.Value()
 			if err != nil {

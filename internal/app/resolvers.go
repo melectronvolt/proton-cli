@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/fido"
 	"github.com/roman-16/proton-cli/internal/proton"
@@ -47,6 +48,9 @@ func scopeReason(ctx context.Context, s proton.Scope) string {
 func (a *App) installScopeResolver() {
 	a.API.SetScopeResolver(func(ctx context.Context, s proton.Scope) (proton.ScopeCredentials, error) {
 		if s == proton.ScopePass {
+			if buildmode.Restricted {
+				return proton.ScopeCredentials{}, errors.New("this build cannot access Pass")
+			}
 			extra, err := a.Creds.ExtraPassword()
 			if err != nil {
 				return proton.ScopeCredentials{}, err

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/confirm"
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/profile"
@@ -43,6 +44,9 @@ func Dir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
+	}
+	if buildmode.Restricted {
+		return filepath.Join(base, "proton-cli-restricted"), nil
 	}
 	return filepath.Join(base, "proton-cli"), nil
 }

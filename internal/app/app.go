@@ -18,6 +18,7 @@ import (
 	"github.com/roman-16/proton-cli/internal/account/keys"
 	"github.com/roman-16/proton-cli/internal/account/localkey"
 	"github.com/roman-16/proton-cli/internal/account/session"
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/config"
 	"github.com/roman-16/proton-cli/internal/confirm"
 	"github.com/roman-16/proton-cli/internal/errs"
@@ -32,7 +33,6 @@ import (
 	"github.com/roman-16/proton-cli/internal/service/drive"
 	"github.com/roman-16/proton-cli/internal/service/mail"
 	"github.com/roman-16/proton-cli/internal/service/meet"
-	"github.com/roman-16/proton-cli/internal/service/pass"
 	"github.com/roman-16/proton-cli/internal/ui"
 )
 
@@ -48,7 +48,7 @@ type App struct {
 	Calendar *calendar.Service
 	Meet     *meet.Service
 	Contacts *contacts.Service
-	Pass     *pass.Service
+	optionalServices
 
 	Index *search.Store
 
@@ -170,7 +170,7 @@ func New(opts Options) (*App, error) {
 	a.Meet = meet.New(c, a.Unlock)
 	a.Calendar.SetMeetings(a.Meet)
 	a.Contacts = contacts.New(c, a.Unlock)
-	a.Pass = pass.New(c, a.Unlock)
+	a.setupOptionalServices()
 	c.SetStore(profileStore{a})
 	c.SetSessionGuard(func() error { return a.Authenticate(context.Background()) })
 	a.Creds.stdinOwner = a.Stdin
@@ -584,7 +584,7 @@ func (a *App) SignInDevice(ctx context.Context, code fork.Code) error {
 }
 
 func (a *App) unlockPass(ctx context.Context) error {
-	if !a.Creds.ExtraPasswordOffered() {
+	if buildmode.Restricted || !a.Creds.ExtraPasswordOffered() {
 		return nil
 	}
 	reaches, err := a.ReachesPass(ctx)

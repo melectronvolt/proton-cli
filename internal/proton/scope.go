@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/errs"
 )
 
@@ -133,6 +134,9 @@ func isMissingScope(status int, body []byte) bool {
 // that we are talking to something which knows the verifier.
 func (c *Client) Elevate(ctx context.Context, s Scope, cr ScopeCredentials) error {
 	if s == ScopePass {
+		if buildmode.Restricted {
+			return errRestricted
+		}
 		return c.unlockPass(ctx, cr.Password)
 	}
 	if _, err := c.exchange(ctx, srpExchange{

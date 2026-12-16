@@ -1,3 +1,5 @@
+//go:build !restricted
+
 package account
 
 import (

@@ -16,8 +16,8 @@ import (
 	"syscall"
 
 	"github.com/roman-16/proton-cli/internal/app"
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	accountcmd "github.com/roman-16/proton-cli/internal/cli/account"
-	apicmd "github.com/roman-16/proton-cli/internal/cli/api"
 	calendarcmd "github.com/roman-16/proton-cli/internal/cli/calendar"
 	contactscmd "github.com/roman-16/proton-cli/internal/cli/contacts"
 	drivecmd "github.com/roman-16/proton-cli/internal/cli/drive"
@@ -25,7 +25,6 @@ import (
 	"github.com/roman-16/proton-cli/internal/cli/kit"
 	mailcmd "github.com/roman-16/proton-cli/internal/cli/mail"
 	meetcmd "github.com/roman-16/proton-cli/internal/cli/meet"
-	passcmd "github.com/roman-16/proton-cli/internal/cli/pass"
 	selfcmd "github.com/roman-16/proton-cli/internal/cli/self"
 	"github.com/roman-16/proton-cli/internal/config"
 	"github.com/roman-16/proton-cli/internal/confirm"
@@ -93,6 +92,12 @@ func newRoot() *cobra.Command {
 		SilenceErrors: true,
 	}
 
+	if buildmode.Restricted {
+		root.Short = "Proton Mail, Drive, Calendar, Contacts and Meet (restricted)"
+		root.Long = root.Short
+		root.Version += " (restricted)"
+		root.CompletionOptions.DisableDefaultCmd = true
+	}
 	pf := root.PersistentFlags()
 	pf.StringVar(&g.configPath, "config", "",
 		"Settings file to read (env: "+config.PathVar+"; default: "+config.Name+" in the config directory)")
@@ -121,9 +126,11 @@ func newRoot() *cobra.Command {
 	// spending a line on each of the 164 help screens. It stays a flag as well as
 	// PROTON_API_URL because a shell that cannot prefix a variable onto one
 	// command still has to be able to do it.
-	pf.StringVar(&g.apiURL, "api-url", "", "API base URL (env: PROTON_API_URL)")
-	if err := pf.MarkHidden("api-url"); err != nil {
-		panic(err)
+	if !buildmode.Restricted {
+		pf.StringVar(&g.apiURL, "api-url", "", "API base URL (env: PROTON_API_URL)")
+		if err := pf.MarkHidden("api-url"); err != nil {
+			panic(err)
+		}
 	}
 
 	// Parse each level's flags while walking to the target command, so an
@@ -145,9 +152,18 @@ func newRoot() *cobra.Command {
 		if cmd.Name() == helpName {
 			return nil
 		}
+		if buildmode.Restricted {
+			if err := g.checkRestricted(cmd); err != nil {
+				return err
+			}
+		}
 		settings, err := resolveSettings(root, g.settings(pf))
 		if err != nil && cmd.Name() != selfcmd.ReportName {
 			return err
+		}
+		if buildmode.Restricted {
+			settings.NoUpdateCheck, settings.NoLog, settings.FullIDs = true, true, true
+			g.apiURL = proton.DefaultBaseURL
 		}
 		a, err := app.New(app.Options{
 			Resolved: settings,
@@ -181,12 +197,22 @@ func newRoot() *cobra.Command {
 			root.AddCommand(c)
 		}
 	}
-	add(kit.GroupApps, mailcmd.New(), drivecmd.New(), calendarcmd.New(), contactscmd.New(), meetcmd.New(), passcmd.New())
-	add(kit.GroupAccount, accountcmd.New(), apicmd.New(), indexcmd.New())
-	add(kit.GroupSelf, selfcmd.ChangelogCmd(), selfcmd.ReportCmd(version), selfcmd.UpdateCmd(version),
-		selfcmd.UninstallCmd(), selfcmd.VersionCmd(version), completionCmd(root), skillCmd(root, version))
+	add(kit.GroupApps, mailcmd.New(), drivecmd.New(), calendarcmd.New(), contactscmd.New(), meetcmd.New())
+	add(kit.GroupAccount, accountcmd.New(), indexcmd.New())
+	addOptionalCommands(root, add)
 
 	attachExamples(root)
+	if buildmode.Restricted {
+		for _, cmd := range root.Commands() {
+			if cmd.Name() == "account" {
+				for _, leaf := range cmd.Commands() {
+					if leaf.Name() == "login" {
+						leaf.Example = "proton account login --qr"
+					}
+				}
+			}
+		}
+	}
 	installHelp(root)
 	kit.InstallArguments(root)
 
@@ -261,7 +287,7 @@ func crashed(w io.Writer, root *cobra.Command, value any, stack []byte) int {
 }
 
 func invite(w io.Writer, root *cobra.Command, err error) {
-	if !ourFault(err) {
+	if buildmode.Restricted || !ourFault(err) {
 		return
 	}
 	_, _ = fmt.Fprintln(w, errorStyle(root).Paint(ui.Muted,
@@ -269,6 +295,9 @@ func invite(w io.Writer, root *cobra.Command, err error) {
 }
 
 func announce(cmd *cobra.Command) {
+	if buildmode.Restricted {
+		return
+	}
 	switch cmd.Name() {
 	case "update", "uninstall", "completion":
 		return

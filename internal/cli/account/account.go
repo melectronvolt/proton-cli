@@ -8,6 +8,7 @@ import (
 
 	"github.com/roman-16/proton-cli/internal/account/session"
 	"github.com/roman-16/proton-cli/internal/app"
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/cli/kit"
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/profile"
@@ -17,16 +18,6 @@ import (
 	"github.com/roman-16/proton-cli/internal/units"
 	"github.com/spf13/cobra"
 )
-
-func New() *cobra.Command {
-	c := &cobra.Command{
-		Use:   "account",
-		Short: "Your Proton account, its settings and your session",
-	}
-	c.AddCommand(breachesCmd(), deleteCmd(), exportCmd(), getCmd(), keysCmd(), loginCmd(), logoutCmd(),
-		profilesCmd(), securityLogCmd(), sessionsCmd(), settingsCmd())
-	return c
-}
 
 type state struct {
 	*acctsvc.Account
@@ -175,6 +166,10 @@ func loginCmd() *cobra.Command {
 	}
 	c.Flags().StringVar(&user, "user", "", "Proton account email to sign in as")
 	c.Flags().BoolVar(&qr, "qr", false, "Sign in by approving a code on another device")
+	if buildmode.Restricted {
+		c.Long = "Sign in from a private terminal with --qr. This build uses its own session directory."
+		return c
+	}
 	extra.Declare(c)
 	reauth.Declare(c)
 	second.Declare(c)

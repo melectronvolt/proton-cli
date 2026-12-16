@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/profile"
 	"github.com/roman-16/proton-cli/internal/units"
 )
@@ -114,6 +115,9 @@ func New(opts Options) *Client {
 		hc = &given
 	}
 	hc.CheckRedirect = SameOrigin
+	if buildmode.Restricted {
+		hc.Transport = sessionTransport{next: hc.Transport}
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()
