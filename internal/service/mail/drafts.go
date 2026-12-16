@@ -78,6 +78,12 @@ func (s *Service) ResolveDraft(ctx context.Context, r string) (string, error) {
 }
 
 func prepareBody(c *Content) (string, error) {
+	if c.From == nil {
+		return "", fmt.Errorf("a draft needs a sending address")
+	}
+	if err := c.CheckHeaders(); err != nil {
+		return "", err
+	}
 	if err := assignInlineContentIDs(c); err != nil {
 		return "", err
 	}
@@ -139,7 +145,14 @@ func (s *Service) DraftCreate(ctx context.Context, c Content) (*Draft, error) {
 	if err := s.C.Decode(ctx, proton.Request{Method: "POST", Path: "/mail/v4/messages", Body: body}, &resp); err != nil {
 		return nil, err
 	}
+	if resp.Message.ID == "" {
+		return nil, fmt.Errorf("the service returned no draft ID")
+	}
 	d := &Draft{ID: resp.Message.ID, Content: c}
+	if len(resp.Message.Attachments) < len(c.Carry) {
+		s.discard(ctx, d.ID)
+		return nil, fmt.Errorf("some forwarded attachments are missing")
+	}
 	for _, a := range resp.Message.Attachments {
 		att, err := draftAttachmentFrom(c.From.Keys.Read, a)
 		if err != nil {

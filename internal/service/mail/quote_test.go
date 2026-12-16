@@ -119,6 +119,16 @@ func TestReplyToYourOwnSentMailAddressesItsRecipients(t *testing.T) {
 	}
 }
 
+func TestReplyAllKeepsDistinctExternalAddresses(t *testing.T) {
+	p := receivedParent()
+	p.To = ParseRecipients([]string{"m-e@proton.me", "m_e@proton.me", "a.b@example.org", "ab@example.org", "ab+list@example.org"})
+	p.CC = nil
+	_, cc, _ := replyRecipients(ActionReplyAll, p, "me@proton.me")
+	if got := strings.Join(addresses(cc), ","); got != "a.b@example.org,ab@example.org,ab+list@example.org" {
+		t.Errorf("wrong recipients: %s", got)
+	}
+}
+
 func TestCanonicalAddress(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"Me@Proton.me", "me@proton.me"},

@@ -3,7 +3,12 @@ package mail
 import (
 	"context"
 	"errors"
+	"github.com/roman-16/proton-cli/internal/proton"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/roman-16/proton-cli/internal/account/keys"
@@ -112,5 +117,56 @@ func TestAFullIDResolvesAsADraftOnlyWhenItIsOne(t *testing.T) {
 	_, err = s.ResolveScheduled(context.Background(), draft)
 	if !errors.As(err, &missing) || missing.Kind != "scheduled message" {
 		t.Errorf("a draft resolved as a scheduled message: %v", err)
+	}
+}
+
+func TestIncompleteDraftCannotBeSent(t *testing.T) {
+	d := Draft{ID: "draft", Content: Content{From: &Sender{}, To: ParseRecipients([]string{"guest@example.org"}), Body: "A\nB"}}
+	if err := d.CheckSend(); err != nil {
+		t.Fatal(err)
+	}
+	d.Content.Subject = "A\r\nB"
+	if err := d.CheckSend(); err == nil {
+		t.Error("multi-line subject")
+	}
+	d.Content.Subject = ""
+	d.Content.CC = []Recipient{{Address: "a@example.org\nb@example.org"}}
+	if err := d.CheckSend(); err == nil {
+		t.Error("multi-line address")
+	}
+	d.Content.CC = nil
+	d.Attachments = []*draftAttachment{{ID: "attachment"}}
+	if err := d.CheckSend(); err == nil {
+		t.Error("missing attachment key")
+	}
+}
+
+func TestDeliveryNeedsAnExplicitAcknowledgement(t *testing.T) {
+	ring, _ := testKeyRing(t, "Example", "sender@example.org")
+	c := Content{From: &Sender{Address: keys.Address{Email: "sender@example.org"}, Keys: keys.Rings{Read: ring, Write: ring}}, Body: "sample", To: ParseRecipients([]string{"a@example.org"})}
+	for _, answer := range []string{`{"Code":1000}`, `{"Code":2001}`, `{}`, `incomplete`, "disconnect"} {
+		var posted, deleted atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := `{"Code":1000}`
+			switch r.Method + " " + r.URL.Path {
+			case "POST /mail/v4/messages":
+				body = `{"Code":1000,"Message":{"ID":"draft"}}`
+			case "POST /mail/v4/messages/draft":
+				posted.Add(1)
+				if answer == "disconnect" {
+					panic(http.ErrAbortHandler)
+				}
+				body = answer
+			case "PUT /mail/v4/messages/delete":
+				deleted.Add(1)
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		svc := New(proton.New(proton.Options{BaseURL: server.URL}), testKeys(&keys.Unlocked{}))
+		_, err := svc.Send(t.Context(), c, Delivery{})
+		server.Close()
+		if posted.Load() != 1 || deleted.Load() != 0 || (err == nil) != (answer == `{"Code":1000}`) {
+			t.Errorf("answer %q: sent=%d deleted=%d err=%v", answer, posted.Load(), deleted.Load(), err)
+		}
 	}
 }

@@ -7,9 +7,8 @@ import (
 	"github.com/roman-16/proton-cli/internal/proton"
 )
 
-// Send stores Content as a draft and delivers it. If anything after draft
-// creation fails, the draft is discarded, so an aborted send leaves nothing
-// behind in Drafts.
+// Le brouillon temporaire peut être retiré tant qu'aucun envoi n'a été tenté.
+// Après la requête, une coupure ne permet plus de savoir si le message est parti.
 func (s *Service) Send(ctx context.Context, c Content, del Delivery) (string, error) {
 	if !c.HasRecipients() {
 		return "", fmt.Errorf("at least one recipient is required")
@@ -18,8 +17,7 @@ func (s *Service) Send(ctx context.Context, c Content, del Delivery) (string, er
 	if err != nil {
 		return "", err
 	}
-	if err := s.SendDraft(ctx, d, del); err != nil {
-		s.discard(ctx, d.ID)
+	if err := s.sendDraft(ctx, d, del, true); err != nil {
 		return "", err
 	}
 	return d.ID, nil
@@ -29,13 +27,31 @@ func (s *Service) Send(ctx context.Context, c Content, del Delivery) (string, er
 // what the address is, what its contact says and what the account says, and
 // then gets the package for the body their plan calls for.
 func (s *Service) SendDraft(ctx context.Context, d *Draft, del Delivery) error {
+	return s.sendDraft(ctx, d, del, false)
+}
+
+func (d *Draft) CheckSend() error {
+	if d.ID == "" || d.Content.From == nil || !d.Content.HasRecipients() {
+		return fmt.Errorf("the draft needs an ID, a sender and at least one recipient")
+	}
+	for _, a := range d.Attachments {
+		if a == nil || a.ID == "" || a.SessionKey == nil {
+			return fmt.Errorf("the draft contains an unreadable attachment")
+		}
+	}
+	return d.Content.CheckHeaders()
+}
+
+func (s *Service) sendDraft(ctx context.Context, d *Draft, del Delivery, temporary bool) (err error) {
+	defer func() {
+		if err != nil && temporary {
+			s.discard(ctx, d.ID)
+		}
+	}()
+	if err := d.CheckSend(); err != nil {
+		return err
+	}
 	c := d.Content
-	if !c.HasRecipients() {
-		return fmt.Errorf("draft %s has no recipients", d.ID)
-	}
-	if c.From == nil {
-		return fmt.Errorf("draft %s has no sending address", d.ID)
-	}
 
 	plans, hasEO, err := s.planRecipients(ctx, c, del)
 	if err != nil {
@@ -65,12 +81,14 @@ func (s *Service) SendDraft(ctx context.Context, d *Draft, del Delivery) error {
 	if expiresIn > 0 {
 		body["ExpiresIn"] = expiresIn
 	}
-	resp, err := s.C.Do(ctx, proton.Request{Method: "POST", Path: "/mail/v4/messages/" + d.ID, Body: body})
-	if err != nil {
-		return err
+	temporary = false
+	var answer struct{ Code int }
+	err = s.C.Decode(ctx, proton.Request{Method: "POST", Path: "/mail/v4/messages/" + d.ID, Body: body}, &answer)
+	if err == nil && !proton.Succeeded(answer.Code) {
+		err = fmt.Errorf("missing success code")
 	}
-	if resp.Status >= 400 {
-		return fmt.Errorf("send failed: %s", string(resp.Body))
+	if err != nil {
+		return fmt.Errorf("delivery not confirmed. Check Sent, Scheduled and Drafts before retrying: %w", err)
 	}
 	return nil
 }

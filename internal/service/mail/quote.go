@@ -90,21 +90,24 @@ func replyRecipients(action int, parent replyContext, own string) (to, cc, bcc [
 	return to, cc, nil
 }
 
-// canonicalAddress normalises an address for comparison. Proton treats the local
-// part of its own addresses case-insensitively and ignores dots and +tags, which
-// is what stops reply-all from CCing you back.
+// Pour « répondre à tous », ne dédupliquer que les alias reconnus par
+// le fournisseur. Deux adresses d'un autre domaine peuvent différer par un
+// simple point. Règles des domaines publics dans WebClients, helpers/email.ts.
 func canonicalAddress(email string) string {
 	email = strings.ToLower(strings.TrimSpace(email))
-	at := strings.LastIndex(email, "@")
+	at := strings.LastIndexByte(email, '@')
 	if at < 0 {
 		return email
 	}
-	local, domain := email[:at], email[at:]
-	if i := strings.Index(local, "+"); i >= 0 {
-		local = local[:i]
+	local, _, _ := strings.Cut(email[:at], "+")
+	switch email[at+1:] {
+	case "proton.me", "protonmail.com", "protonmail.ch", "pm.me":
+		local = strings.ReplaceAll(strings.ReplaceAll(local, "_", ""), "-", "")
+	case "gmail.com", "googlemail.com":
+	default:
+		return email
 	}
-	local = strings.ReplaceAll(local, ".", "")
-	return local + domain
+	return strings.ReplaceAll(local, ".", "") + email[at:]
 }
 
 // replyContext is everything about the parent message the derivation needs.

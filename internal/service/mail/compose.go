@@ -175,6 +175,23 @@ func (c Content) RecipientAddresses() []string {
 	return out
 }
 
+// CheckHeaders rejette une ligne supplémentaire dans l'objet ou une adresse.
+// Le corps du message reste libre, y compris les sauts de ligne.
+func (c Content) CheckHeaders() error {
+	const controls = "\r\n\x00"
+	if strings.ContainsAny(c.Subject, controls) {
+		return fmt.Errorf("the subject must fit on one line")
+	}
+	for _, list := range [][]Recipient{c.To, c.CC, c.BCC} {
+		for _, r := range list {
+			if strings.TrimSpace(r.Address) == "" || strings.ContainsAny(r.Address+r.Name, controls) {
+				return fmt.Errorf("each recipient must be a single non-empty address")
+			}
+		}
+	}
+	return nil
+}
+
 // HasRecipients reports whether the message is addressed to anyone at all.
 func (c Content) HasRecipients() bool {
 	return len(c.To)+len(c.CC)+len(c.BCC) > 0

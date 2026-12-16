@@ -2,6 +2,7 @@ package mail
 
 import (
 	"os"
+	"strings"
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/cli/kit"
@@ -318,18 +319,51 @@ func withContactSettings(c *kit.Invocation, del *mailsvc.Delivery, content mails
 	return nil
 }
 
-// deliver sends content, reporting the schedule when one was set. It is the shared
-// tail of send, reply and forward.
-func deliver(c *kit.Invocation, content mailsvc.Content, del mailsvc.Delivery, at time.Time) error {
-	action, detail := ui.Sent, ""
+// L'aperçu montre les destinataires réellement calculés, en particulier après
+// « répondre à tous ». Ni le corps ni le mot de passe de livraison ne figurent
+// dans le résultat. La copie cachée n'apparaît que dans l'aperçu local.
+func deliverySpec(content mailsvc.Content, at time.Time, attachments int, preview bool) ui.ResultSpec {
+	spec := ui.ResultSpec{Action: ui.Sent, Kind: "messages", Count: 1, Name: content.Subject}
 	if !at.IsZero() {
-		action = ui.Scheduled
-		detail = "for " + at.Format("2006-01-02 15:04 -07:00")
+		spec.Action = ui.Scheduled
+		spec.Detail = "for " + at.Format("2006-01-02 15:04 -07:00")
 	}
-	return kit.Create(c, ui.ResultSpec{
-		Action: action, Kind: "messages",
-		Name: content.Subject, Detail: detail,
-	}, func() (string, error) {
+	if !preview {
+		return spec
+	}
+	spec.Extra = map[string]any{"attachments": attachments}
+	var details []string
+	if !at.IsZero() {
+		spec.Extra["delivery_time"] = at.Format(time.RFC3339)
+		details = append(details, spec.Detail)
+	}
+	if content.From != nil {
+		spec.Extra["from"] = content.From.Address.Email
+		details = append(details, "from "+content.From.Address.Email)
+	}
+	add := func(kind string, recipients []mailsvc.Recipient) {
+		addresses := make([]string, 0, len(recipients))
+		for _, r := range recipients {
+			addresses = append(addresses, r.Address)
+		}
+		spec.Extra[kind] = addresses
+		if len(addresses) > 0 {
+			details = append(details, kind+" "+strings.Join(addresses, ", "))
+		}
+	}
+	add("to", content.To)
+	add("cc", content.CC)
+	add("bcc", content.BCC)
+	spec.Detail = strings.Join(append(details, ui.Quantity(attachments, "attachments")), ", ")
+	return spec
+}
+
+func deliver(c *kit.Invocation, content mailsvc.Content, del mailsvc.Delivery, at time.Time) error {
+	if err := content.CheckHeaders(); err != nil {
+		return err
+	}
+	spec := deliverySpec(content, at, content.AttachmentCount(), c.App.DryRun)
+	return kit.Create(c, spec, func() (string, error) {
 		if err := withContactSettings(c, &del, content); err != nil {
 			return "", err
 		}
@@ -340,9 +374,13 @@ func deliver(c *kit.Invocation, content mailsvc.Content, del mailsvc.Delivery, a
 // saveDraft stores content without sending, which is what --draft does on reply
 // and forward.
 func saveDraft(c *kit.Invocation, content mailsvc.Content) error {
-	return kit.Create(c, ui.ResultSpec{
-		Action: ui.Saved, Kind: "drafts", Name: content.Subject, Detail: "as a draft",
-	}, func() (string, error) {
+	if err := content.CheckHeaders(); err != nil {
+		return err
+	}
+	spec := deliverySpec(content, time.Time{}, content.AttachmentCount(), c.App.DryRun)
+	spec.Action, spec.Kind = ui.Saved, "drafts"
+	spec.Detail = strings.TrimSpace("as a draft " + spec.Detail)
+	return kit.Create(c, spec, func() (string, error) {
 		d, err := c.App.Mail.DraftCreate(c.Ctx, content)
 		if err != nil {
 			return "", err

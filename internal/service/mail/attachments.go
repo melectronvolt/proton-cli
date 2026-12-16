@@ -257,6 +257,9 @@ func (s *Service) uploadAttachment(ctx context.Context, addrKR *pgp.KeyRing, mes
 	}, &res); err != nil {
 		return nil, fmt.Errorf("upload attachment %s: %w", a.Filename, err)
 	}
+	if res.Attachment.ID == "" {
+		return nil, fmt.Errorf("the service returned no attachment ID")
+	}
 	return &draftAttachment{
 		ID: res.Attachment.ID, Name: a.Filename, MIMEType: mimeType,
 		ContentID: a.ContentID, Size: int64(len(a.Data)), SessionKey: sk, Data: a.Data,

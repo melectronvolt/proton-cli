@@ -182,16 +182,12 @@ func draftsSendCmd() *cobra.Command {
 				return kit.Fail("That draft has no recipients.").
 					Hint("proton mail drafts update " + c.Args[0] + " --to someone@example.com")
 			}
-			action, detail := ui.Sent, ""
-			if !at.IsZero() {
-				action = ui.Scheduled
-				detail = "for " + at.Format("2006-01-02 15:04 -07:00")
+			if err := draft.CheckSend(); err != nil {
+				return err
 			}
-			return kit.Mutate(c, ui.ResultSpec{
-				Action: action, Kind: "messages", Count: 1,
-				Name: draft.Content.Subject, Detail: detail,
-				IDs: []string{id}, EmitIDs: true,
-			}, func() error {
+			spec := deliverySpec(draft.Content, at, len(draft.Attachments), c.App.DryRun)
+			spec.IDs, spec.EmitIDs = []string{id}, true
+			return kit.Mutate(c, spec, func() error {
 				if err := withContactSettings(c, &del, draft.Content); err != nil {
 					return err
 				}
