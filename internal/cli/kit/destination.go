@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/localfile"
@@ -14,6 +15,7 @@ type Destination struct {
 	dest    string
 	destDir string
 	force   bool
+	written map[string]bool
 }
 
 func (d *Destination) Register(c *cobra.Command) {
@@ -80,10 +82,14 @@ func (d *Destination) Where(name string) (string, error) {
 		return d.dest, nil
 	}
 	target := filepath.Join(d.destDir, localfile.SafeName(name))
-	if d.force {
-		return target, nil
+	if !d.force {
+		return localfile.Free(target)
 	}
-	return localfile.Free(target)
+	// --force permet de remplacer un ancien fichier. Un fichier qui vient
+	// d'être téléchargé dans le même lot doit garder son propre nom.
+	return localfile.FreeOf(target, func(at string) bool {
+		return d.written[strings.ToLower(at)] || at != target && localfile.Exists(at)
+	})
 }
 
 func (d *Destination) Write(c *Invocation, name string, data []byte) (string, error) {
@@ -91,16 +97,9 @@ func (d *Destination) Write(c *Invocation, name string, data []byte) (string, er
 		_, err := c.UI().Out.Write(data)
 		return "", err
 	}
-	if d.dest != "" {
-		return WriteNamed(d.dest, data, d.force)
-	}
-	target := filepath.Join(d.destDir, localfile.SafeName(name))
-	if !d.force {
-		free, err := localfile.Free(target)
-		if err != nil {
-			return "", err
-		}
-		target = free
+	target, err := d.reserve(name)
+	if err != nil {
+		return "", err
 	}
 	return target, localfile.Publish(target, data, time.Time{})
 }
@@ -135,7 +134,7 @@ func (d *Destination) StreamStamped(c *Invocation, write func(io.Writer) (string
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		target, err = d.Reserve(name)
+		target, err = d.reserve(name)
 		return target, modified, err
 	})
 	if err != nil {
@@ -144,41 +143,34 @@ func (d *Destination) StreamStamped(c *Invocation, write func(io.Writer) (string
 	return target, nil
 }
 
-func (d *Destination) StreamInto(path string, modified time.Time, write func(io.Writer) error) error {
-	if err := d.free(path); err != nil {
-		return err
+func (d *Destination) reserve(name string) (string, error) {
+	if err := d.free(d.dest); err != nil {
+		return "", err
 	}
-	return localfile.Stream(path, modified, write)
+	at, err := d.Where(name)
+	if err == nil && d.force && d.dest == "" {
+		if d.written == nil {
+			d.written = make(map[string]bool)
+		}
+		d.written[strings.ToLower(at)] = true
+	}
+	return at, err
 }
 
-func (d *Destination) Reserve(name string) (string, error) {
-	if d.dest != "" {
-		if err := d.free(d.dest); err != nil {
-			return "", err
-		}
-		return d.dest, nil
+// Parent calcule la destination sans créer de dossier pendant un aperçu.
+func (d *Destination) Parent() string {
+	switch {
+	case d.dest != "":
+		return filepath.Dir(d.dest)
+	case d.destDir != "":
+		return d.destDir
 	}
-	if d.destDir != "" {
-		if err := localfile.EnsureDir(d.destDir); err != nil {
-			return "", err
-		}
-	}
-	target := filepath.Join(d.destDir, localfile.SafeName(name))
-	if d.force {
-		return target, nil
-	}
-	return localfile.Free(target)
+	return "."
 }
 
 func (d *Destination) Dir() (string, error) {
-	switch {
-	case d.dest != "":
-		dir := filepath.Dir(d.dest)
-		return dir, localfile.EnsureDir(dir)
-	case d.destDir != "":
-		return d.destDir, localfile.EnsureDir(d.destDir)
-	}
-	return ".", nil
+	dir := d.Parent()
+	return dir, localfile.EnsureDir(dir)
 }
 
 func ReadTextArg(c *Invocation, value, flag string) (string, error) {

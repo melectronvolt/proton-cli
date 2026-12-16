@@ -24,29 +24,20 @@ import (
 	"github.com/roman-16/proton-cli/internal/units"
 )
 
-type ConversationAttachment struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Size        int64  `json:"size"`
-	MIMEType    string `json:"mime_type"`
-	Disposition string `json:"disposition"`
-	MessageID   string `json:"message_id"`
-}
-
-func (s *Service) ConversationAttachmentsList(ctx context.Context, convID string, includeInline bool) ([]ConversationAttachment, error) {
+func (s *Service) ConversationAttachmentsList(ctx context.Context, convID string, includeInline bool) ([]Attachment, error) {
 	var r struct{ Messages []rawMessage }
 	if err := s.C.Decode(ctx, proton.Request{Method: "GET", Path: "/mail/v4/conversations/" + convID}, &r); err != nil {
 		return nil, s.crossTableProbe(ctx, convID, err, "conversations")
 	}
 	sort.SliceStable(r.Messages, func(i, j int) bool { return r.Messages[i].Time < r.Messages[j].Time })
-	var out []ConversationAttachment
+	var out []Attachment
 	for _, m := range r.Messages {
 		for _, a := range m.Attachments {
 			att := Attachment{Disposition: a.Disposition}
 			if !includeInline && att.IsInline() {
 				continue
 			}
-			out = append(out, ConversationAttachment{
+			out = append(out, Attachment{
 				ID: a.ID, Name: a.Name, Size: a.Size,
 				MIMEType: a.MIMEType, Disposition: a.Disposition, MessageID: m.ID,
 			})

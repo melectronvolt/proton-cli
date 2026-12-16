@@ -2,10 +2,8 @@ package mail
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/roman-16/proton-cli/internal/cli/kit"
-	"github.com/roman-16/proton-cli/internal/errs"
 	mailsvc "github.com/roman-16/proton-cli/internal/service/mail"
 	"github.com/roman-16/proton-cli/internal/ui"
 	"github.com/roman-16/proton-cli/internal/units"
@@ -193,7 +191,7 @@ func protectedAttachmentsListCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return kit.List(c, attachmentTableSpec(includeInline), protectedAttachments(m, includeInline))
+		return kit.List(c, attachmentTableSpec(includeInline, false), protectedAttachments(m, includeInline))
 	})
 	c.Flags().BoolVar(&includeInline, "include-inline", false, "Include inline attachments, such as signature graphics")
 	return c
@@ -220,55 +218,14 @@ func protectedAttachmentsDownloadCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if one {
-			return downloadProtectedOne(c, m, c.Args[1], &dest)
-		}
-		return downloadProtectedAll(c, m, &dest, includeInline)
+		list := protectedAttachments(m, one || includeInline)
+		return downloadAttachments(c, &dest, "in that message", list, func(at mailsvc.Attachment) ([]byte, string, error) {
+			return c.App.Mail.EOAttachment(c.Ctx, m, at.ID)
+		})
 	})
 	dest.Register(c)
 	c.Flags().BoolVar(&includeInline, "include-inline", false, "Include inline attachments when downloading them all")
 	return c
-}
-
-func downloadProtectedOne(c *kit.Invocation, m *mailsvc.EOMessage, reference string, dest *kit.Destination) error {
-	data, name, err := c.App.Mail.EOAttachment(c.Ctx, m, reference)
-	if err != nil {
-		return err
-	}
-	written, err := dest.Write(c, name, data)
-	if err != nil {
-		return err
-	}
-	if written == "" {
-		return nil // streamed to stdout
-	}
-	return kit.Mutate(c, ui.ResultSpec{
-		Action: ui.Downloaded, Count: 1, Name: filepath.Base(written),
-		Detail: "to " + written,
-	}, func() error { return nil })
-}
-
-func downloadProtectedAll(c *kit.Invocation, m *mailsvc.EOMessage, dest *kit.Destination, includeInline bool) error {
-	atts := protectedAttachments(m, includeInline)
-	if len(atts) == 0 {
-		return kit.Mutate(c, ui.ResultSpec{Action: ui.Downloaded, Kind: "attachments", Count: 0},
-			func() error { return nil })
-	}
-	return kit.Mutate(c, ui.ResultSpec{
-		Action: ui.Downloaded, Kind: "attachments", Count: len(atts),
-		Detail: "to " + dest.Describe(),
-	}, func() error {
-		for _, at := range atts {
-			data, _, err := c.App.Mail.EOAttachment(c.Ctx, m, at.ID)
-			if err != nil {
-				return errs.Naming(at.Name, err)
-			}
-			if _, err := dest.Write(c, at.Name, data); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // protectedAttachments is what the message carries, less the inline images the

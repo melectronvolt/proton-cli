@@ -66,6 +66,23 @@ func TestDestinationCollisionPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("force does not erase the previous file of the same batch", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "note 1 (2).txt"), "existing")
+		d := &Destination{destDir: dir, force: true}
+		first, err := d.Write(nil, "note:1.txt", []byte("first"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := d.Stream(nil, "note?1.txt", func(w io.Writer) error { _, err := io.WriteString(w, "second"); return err })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read(t, first) != "first" || read(t, second) != "second" || filepath.Base(second) != "note 1 (3).txt" {
+			t.Fatal("overwritten batch")
+		}
+	})
+
 	t.Run("suffixes keep counting", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "a.txt"), "1")
@@ -112,6 +129,9 @@ func TestValidateRejectsImpossibleCombinations(t *testing.T) {
 func TestDirCreatesTheDestination(t *testing.T) {
 	nested := filepath.Join(t.TempDir(), "pics", "2026")
 	d := &Destination{destDir: nested}
+	if d.Parent() != nested || localfile.Exists(nested) {
+		t.Fatal("preview must resolve the folder without creating it")
+	}
 
 	got, err := d.Dir()
 	if err != nil {

@@ -21,12 +21,15 @@ func attachmentsCmd() *cobra.Command {
 	return c
 }
 
-func attachmentTableSpec(includeInline bool) ui.TableSpec[mailsvc.Attachment] {
+func attachmentTableSpec(includeInline, thread bool) ui.TableSpec[mailsvc.Attachment] {
 	cols := []ui.Column[mailsvc.Attachment]{
 		{Header: "ID", ID: true, Cell: func(a mailsvc.Attachment) string { return a.ID }},
 		{Header: "NAME", Flex: true, Cell: func(a mailsvc.Attachment) string { return a.Name }},
 		{Header: "SIZE", Right: true, Cell: func(a mailsvc.Attachment) string { return units.Size(a.Size) }},
 		{Header: "TYPE", Flex: true, Cell: func(a mailsvc.Attachment) string { return a.MIMEType }},
+	}
+	if thread {
+		cols = append(cols, ui.Column[mailsvc.Attachment]{Header: "MESSAGE_ID", Ref: "mail messages", Cell: func(a mailsvc.Attachment) string { return a.MessageID }})
 	}
 	if includeInline {
 		cols = append(cols, ui.Column[mailsvc.Attachment]{
@@ -58,7 +61,7 @@ func attachmentsListCmd() *cobra.Command {
 			if err != nil {
 				return wrongTable(err, "attachments list")
 			}
-			return kit.List(c, attachmentTableSpec(includeInline), atts)
+			return kit.List(c, attachmentTableSpec(includeInline, false), atts)
 		}),
 	}
 	c.Flags().BoolVar(&includeInline, "include-inline", false, "Include inline attachments, such as signature graphics")
@@ -84,10 +87,13 @@ func attachmentsDownloadCmd() *cobra.Command {
 			if err != nil {
 				return wrongTable(err, "attachments download")
 			}
-			if one {
-				return downloadOne(c, msgID, c.Args[1], &dest)
+			list, err := c.App.Mail.AttachmentsList(c.Ctx, msgID, one || includeInline)
+			if err != nil {
+				return wrongTable(err, "attachments download")
 			}
-			return downloadAll(c, msgID, &dest, includeInline)
+			return downloadAttachments(c, &dest, "in that message", list, func(at mailsvc.Attachment) ([]byte, string, error) {
+				return c.App.Mail.AttachmentDownload(c.Ctx, msgID, at.ID)
+			})
 		}),
 	}
 	dest.Register(c)
@@ -95,48 +101,35 @@ func attachmentsDownloadCmd() *cobra.Command {
 	return c
 }
 
-func downloadOne(c *kit.Invocation, msgID, attID string, dest *kit.Destination) error {
-	data, name, err := c.App.Mail.AttachmentDownload(c.Ctx, msgID, attID)
-	if err != nil {
-		return err
+// Messages, fils et messages protégés passent par le même aperçu. On choisit
+// les pièces sur leurs métadonnées et on ne lit leur contenu qu'après accord.
+func downloadAttachments(c *kit.Invocation, dest *kit.Destination, where string, list []mailsvc.Attachment, read func(mailsvc.Attachment) ([]byte, string, error)) error {
+	spec := ui.ResultSpec{Action: ui.Downloaded, Kind: "attachments", Count: len(list), Detail: "to " + dest.Describe(), AnswerFollows: dest.Stdout()}
+	if len(c.Args) == 2 {
+		at, err := mailsvc.MatchAttachment(where, c.Args[1], list, func(a mailsvc.Attachment) mailsvc.Attachment { return a })
+		if err != nil {
+			return err
+		}
+		list = []mailsvc.Attachment{at}
+		to, err := dest.Where(at.Name)
+		if err != nil {
+			return err
+		}
+		name := filepath.Base(to)
+		if dest.Stdout() {
+			name = at.Name
+		}
+		spec.Name, spec.Count, spec.Detail = name, 1, "to "+to
 	}
-	written, err := dest.Write(c, name, data)
-	if err != nil {
-		return err
-	}
-	if written == "" {
-		return nil // streamed to stdout
-	}
-	return kit.Mutate(c, ui.ResultSpec{
-		Action: ui.Downloaded, Count: 1, Name: filepath.Base(written),
-		Detail: "to " + written,
-	}, func() error { return nil })
-}
-
-func downloadAll(c *kit.Invocation, msgID string, dest *kit.Destination, includeInline bool) error {
-	atts, err := c.App.Mail.AttachmentsList(c.Ctx, msgID, includeInline)
-	if err != nil {
-		return wrongTable(err, "attachments download")
-	}
-	if len(atts) == 0 {
-		return kit.Mutate(c, ui.ResultSpec{Action: ui.Downloaded, Kind: "attachments", Count: 0},
-			func() error { return nil })
-	}
-	names := make([]string, 0, len(atts))
-	return kit.Mutate(c, ui.ResultSpec{
-		Action: ui.Downloaded, Kind: "attachments", Count: len(atts),
-		Detail: "to " + dest.Describe(),
-	}, func() error {
-		for _, at := range atts {
-			data, _, err := c.App.Mail.AttachmentDownload(c.Ctx, msgID, at.ID)
+	return kit.Mutate(c, spec, func() error {
+		for _, at := range list {
+			data, _, err := read(at)
 			if err != nil {
-				return errs.Naming(at.Name, kit.Fail("could not download %s: %v", at.Name, err))
+				return errs.Naming(at.Name, err)
 			}
-			written, err := dest.Write(c, at.Name, data)
-			if err != nil {
+			if _, err := dest.Write(c, at.Name, data); err != nil {
 				return err
 			}
-			names = append(names, written)
 		}
 		return nil
 	})

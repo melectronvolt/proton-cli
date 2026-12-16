@@ -167,7 +167,7 @@ func bodyPart(msg *mailsvc.Full, header []ui.Field, shape string, stripQuotes, i
 	if len(visible) > 0 {
 		part.TrailerTitle = "Attachments"
 		part.Trailer = func(u *ui.UI) error {
-			return ui.Table(u, attachmentTableSpec(includeInline), visible)
+			return ui.Table(u, attachmentTableSpec(includeInline, false), visible)
 		}
 	}
 	return part

@@ -138,12 +138,9 @@ func attachmentsDownloadCmd() *cobra.Command {
 // downloadAttachment writes the one file a command was pointed at, and reports
 // it by name and where it landed.
 func downloadAttachment(c *kit.Invocation, shareID, itemID string, file passsvc.Attachment, dest *kit.Destination) error {
-	if dest.Stdout() {
-		// The payload's own consumer has the terminal, so the bar stays off.
-		return c.App.Pass.AttachmentDownload(c.Ctx, shareID, itemID, file, c.UI().Out, nil)
-	}
 	return kit.Mutate(c, ui.ResultSpec{
-		Action: ui.Downloaded, Count: 1, Name: file.Name,
+		AnswerFollows: dest.Stdout(),
+		Action:        ui.Downloaded, Count: 1, Name: file.Name,
 		Detail: "to " + dest.Describe(), IDs: []string{file.ID},
 	}, func() error {
 		_, err := writeAttachment(c, shareID, itemID, file, dest, ui.NewProgress(c.UI()))

@@ -42,7 +42,8 @@ func TestAFolderDownloadSortsWhatIsAlreadyThere(t *testing.T) {
 		{Path: "/held.txt", Plain: 4, Modified: when},
 		{Path: "/sub/new.txt", Plain: 3, Modified: when},
 	}
-	owed, held, err := sortTree(top, files, false)
+	plan := &drivesvc.DownloadPlan{Folders: []string{"/sub"}, Files: files}
+	owed, held, err := sortTree(top, plan, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +54,42 @@ func TestAFolderDownloadSortsWhatIsAlreadyThere(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(top, "held.txt"), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = sortTree(top, files, false)
+	_, _, err = sortTree(top, plan, false)
 	if err == nil || !strings.Contains(err.Error(), "held.txt") || !strings.Contains(err.Error(), "differ") {
 		t.Errorf("a file that differs = %v, want a refusal naming it", err)
 	}
-	owed, held, err = sortTree(top, files, true)
+	owed, held, err = sortTree(top, plan, true)
 	if err != nil || held != 0 || len(owed) != 2 {
 		t.Errorf("--force owes %d and keeps %d (%v), want everything downloaded again", len(owed), held, err)
+	}
+}
+
+func TestDownloadTreeRefusesConflictingNames(t *testing.T) {
+	for _, plan := range []*drivesvc.DownloadPlan{
+		{Folders: []string{"/a?b", "/a:b"}},
+		{Folders: []string{"/a?b"}, Files: []drivesvc.PlannedFile{{Path: "/a:b"}}},
+		{Files: []drivesvc.PlannedFile{{Path: "/missing/parent"}}},
+	} {
+		if _, _, err := sortTree(t.TempDir(), plan, true); err == nil {
+			t.Errorf("ambiguous path in %+v", plan)
+		}
+	}
+	for _, force := range []bool{false, true} {
+		top := t.TempDir()
+		files := []drivesvc.PlannedFile{{Path: "/note:1"}, {Path: "/note?1"}}
+		if _, _, err := sortTree(top, &drivesvc.DownloadPlan{Files: files}, force); err == nil {
+			t.Errorf("colliding files accepted with force=%v", force)
+		}
+	}
+}
+
+func TestDownloadTreeRefusesRedirectedFolder(t *testing.T) {
+	top := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(top, "linked")); err != nil {
+		t.Skip(err)
+	}
+	files := []drivesvc.PlannedFile{{Path: "/linked/note"}}
+	if _, _, err := sortTree(top, &drivesvc.DownloadPlan{Folders: []string{"/linked"}, Files: files}, true); err == nil {
+		t.Error("redirected folder accepted")
 	}
 }

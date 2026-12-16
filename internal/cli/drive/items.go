@@ -462,13 +462,9 @@ func itemsDownloadCmd() *cobra.Command {
 				return errs.Naming(name, kit.Fail("%s is a %s.", name, kind).Hint("open it in "+app))
 			}
 
-			if dest.Stdout() {
-				return c.App.Drive.Download(c.Ctx, file, c.UI().Out, drivesvc.DownloadOptions{
-					Label: "Downloading " + name, OnSignatureIssue: signatureIssue(c, name),
-				})
-			}
 			return kit.Mutate(c, ui.ResultSpec{
-				Action: ui.Downloaded, Count: 1, Name: name,
+				AnswerFollows: dest.Stdout(),
+				Action:        ui.Downloaded, Count: 1, Name: name,
 				Detail: "to " + dest.Describe(),
 			}, func() error {
 				_, err := dest.StreamStamped(c, func(w io.Writer) (string, time.Time, error) {
@@ -493,12 +489,8 @@ func downloadTree(c *kit.Invocation, dc *drivesvc.Context, dest *kit.Destination
 	if err != nil {
 		return err
 	}
-	dir, err := dest.Dir()
-	if err != nil {
-		return err
-	}
-	top := filepath.Join(dir, localfile.SafeName(plan.Top))
-	owed, held, err := sortTree(top, plan.Files, dest.Force())
+	top := filepath.Join(dest.Parent(), localfile.SafeName(plan.Top))
+	owed, held, err := sortTree(top, plan, dest.Force())
 	if err != nil {
 		return err
 	}
@@ -536,14 +528,48 @@ func downloadTree(c *kit.Invocation, dc *drivesvc.Context, dest *kit.Destination
 	})
 }
 
-func sortTree(top string, files []drivesvc.PlannedFile, force bool) ([]drivesvc.PlannedFile, int, error) {
-	owed := make([]drivesvc.PlannedFile, 0, len(files))
+func sortTree(top string, plan *drivesvc.DownloadPlan, force bool) ([]drivesvc.PlannedFile, int, error) {
+	// Le parcours donne les parents avant leurs enfants. Contrôler chaque nom
+	// local une fois, même avec --force. Deux noms distincts sur Drive peuvent
+	// devenir identiques après remplacement de caractères ou troncature.
+	seen := make(map[string]bool, plan.Count()+1)
+	check := func(at string, dir bool) (bool, error) {
+		key := strings.ToLower(at)
+		if _, used := seen[key]; used || at != top && !seen[filepath.Dir(key)] {
+			return false, errs.Naming(at, kit.Fail("Cannot safely map the Drive names to %s.", at).Hint("rename the items or download them separately."))
+		}
+		seen[key] = dir
+		info, err := os.Lstat(at)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if dir && !info.IsDir() || !dir && !info.Mode().IsRegular() {
+			return false, errs.Naming(at, kit.Fail("Unexpected file type or link at %s.", at))
+		}
+		return true, nil
+	}
+	if _, err := check(top, true); err != nil {
+		return nil, 0, err
+	}
+	for _, folder := range plan.Folders {
+		if _, err := check(localPath(top, folder), true); err != nil {
+			return nil, 0, err
+		}
+	}
+	owed := make([]drivesvc.PlannedFile, 0, len(plan.Files))
 	held := 0
 	var differ []string
-	for _, file := range files {
+	for _, file := range plan.Files {
 		at := localPath(top, file.Path)
+		exists, err := check(at, false)
+		if err != nil {
+			return nil, 0, err
+		}
 		switch {
-		case force || !localfile.Exists(at):
+		case force || !exists:
 			owed = append(owed, file)
 		case localfile.Holds(at, file.Plain, file.Modified):
 			held++
@@ -869,13 +895,9 @@ func revisionsDownloadCmd() *cobra.Command {
 			}
 			label := fmt.Sprintf("Downloading %s of %s", units.Time(rev.CreateTime), rev.File)
 
-			if dest.Stdout() {
-				return c.App.Drive.DownloadRevision(c.Ctx, rev, c.UI().Out, drivesvc.DownloadOptions{
-					Label: label, OnSignatureIssue: signatureIssue(c, rev.File),
-				})
-			}
 			return kit.Mutate(c, ui.ResultSpec{
-				Action: ui.Downloaded, Count: 1, Name: rev.File,
+				AnswerFollows: dest.Stdout(),
+				Action:        ui.Downloaded, Count: 1, Name: rev.File,
 				Detail: fmt.Sprintf("as it was on %s to %s", units.Time(rev.CreateTime), dest.Describe()),
 				IDs:    []string{rev.ID},
 			}, func() error {

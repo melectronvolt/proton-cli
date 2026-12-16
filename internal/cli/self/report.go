@@ -225,6 +225,9 @@ func reported(e runlog.Entry) ReportedRun {
 // pays for it.
 func deliver(c *kit.Invocation, r Report, dest string, force bool) error {
 	if dest != "" && dest != "-" {
+		if c.App.DryRun {
+			return ui.Result(c.UI(), ui.ResultSpec{Action: ui.Saved, Name: dest, Count: 1, DryRun: true})
+		}
 		path, err := kit.WriteNamed(dest, []byte(r.Text()), force)
 		if err != nil {
 			return err

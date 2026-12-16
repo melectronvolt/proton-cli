@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/cli/kit"
-	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/ical"
 	"github.com/roman-16/proton-cli/internal/mailtext"
 	mailsvc "github.com/roman-16/proton-cli/internal/service/mail"
@@ -403,29 +402,6 @@ func convAttachmentsCmd() *cobra.Command {
 	return c
 }
 
-func convAttachmentTableSpec(includeInline bool) ui.TableSpec[mailsvc.ConversationAttachment] {
-	cols := []ui.Column[mailsvc.ConversationAttachment]{
-		{Header: "ID", ID: true, Cell: func(a mailsvc.ConversationAttachment) string { return a.ID }},
-		{Header: "NAME", Flex: true, Cell: func(a mailsvc.ConversationAttachment) string { return a.Name }},
-		{Header: "SIZE", Right: true, Cell: func(a mailsvc.ConversationAttachment) string { return units.Size(a.Size) }},
-		{Header: "TYPE", Flex: true, Cell: func(a mailsvc.ConversationAttachment) string { return a.MIMEType }},
-		{Header: "MESSAGE_ID", Ref: "mail messages", Cell: func(a mailsvc.ConversationAttachment) string { return a.MessageID }},
-	}
-	if includeInline {
-		cols = append(cols, ui.Column[mailsvc.ConversationAttachment]{
-			Header: "DISPOSITION", Cell: func(a mailsvc.ConversationAttachment) string {
-				if a.Disposition == "" {
-					return "attachment"
-				}
-				return a.Disposition
-			},
-		})
-	}
-	return ui.TableSpec[mailsvc.ConversationAttachment]{
-		Noun: "attachments", Columns: cols, Total: ui.Unknown, Page: ui.Unpaged,
-	}
-}
-
 func convAttachmentsListCmd() *cobra.Command {
 	var includeInline bool
 	c := &cobra.Command{
@@ -440,7 +416,7 @@ func convAttachmentsListCmd() *cobra.Command {
 			if err != nil {
 				return wrongTable(err, "attachments list")
 			}
-			return kit.List(c, convAttachmentTableSpec(includeInline), atts)
+			return kit.List(c, attachmentTableSpec(includeInline, true), atts)
 		}),
 	}
 	c.Flags().BoolVar(&includeInline, "include-inline", false, "Include inline attachments")
@@ -462,43 +438,12 @@ func convAttachmentsDownloadCmd() *cobra.Command {
 			if err != nil {
 				return wrongTable(err, "attachments download")
 			}
-			list, err := c.App.Mail.ConversationAttachmentsList(c.Ctx, convID, true)
+			list, err := c.App.Mail.ConversationAttachmentsList(c.Ctx, convID, one || includeInline)
 			if err != nil {
 				return wrongTable(err, "attachments download")
 			}
-			if one {
-				at, err := mailsvc.MatchAttachment("in that thread", c.Args[1], list,
-					func(a mailsvc.ConversationAttachment) mailsvc.Attachment {
-						return mailsvc.Attachment{ID: a.ID, Name: a.Name, Size: a.Size}
-					})
-				if err != nil {
-					return err
-				}
-				return downloadOne(c, at.MessageID, at.ID, &dest)
-			}
-			if !includeInline {
-				kept := list[:0]
-				for _, at := range list {
-					if at.Disposition != "inline" {
-						kept = append(kept, at)
-					}
-				}
-				list = kept
-			}
-			return kit.Mutate(c, ui.ResultSpec{
-				Action: ui.Downloaded, Kind: "attachments", Count: len(list),
-				Detail: "to " + dest.Describe(),
-			}, func() error {
-				for _, at := range list {
-					data, _, err := c.App.Mail.AttachmentDownload(c.Ctx, at.MessageID, at.ID)
-					if err != nil {
-						return errs.Naming(at.Name, kit.Fail("could not download %s: %v", at.Name, err))
-					}
-					if _, err := dest.Write(c, at.Name, data); err != nil {
-						return err
-					}
-				}
-				return nil
+			return downloadAttachments(c, &dest, "in that thread", list, func(at mailsvc.Attachment) ([]byte, string, error) {
+				return c.App.Mail.AttachmentDownload(c.Ctx, at.MessageID, at.ID)
 			})
 		}),
 	}

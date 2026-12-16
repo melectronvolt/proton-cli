@@ -212,6 +212,7 @@ type Attachment struct {
 	MIMEType    string `json:"mime_type"`
 	Disposition string `json:"disposition"`
 	KeyPackets  string `json:"-"`
+	MessageID   string `json:"message_id,omitempty"`
 }
 
 func (a Attachment) IsInline() bool { return a.Disposition == "inline" }
