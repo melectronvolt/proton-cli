@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,7 +112,30 @@ func TestNowKeepsThisMachinesClockWhenAnAnswerIsUndated(t *testing.T) {
 	}
 }
 
+func TestNetworkErrorsKeepQueryParametersPrivate(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// Protocole inexistant, donc aucune connexion, y compris si le test échoue.
+	c := New(Options{BaseURL: "fake://example.invalid", Logger: logger})
+	for _, path := range []string{"/test", "/bad%encoding"} {
+		_, err := c.Do(t.Context(), Request{Method: "POST", Path: path, Query: url.Values{"Code": {"private-sample"}}})
+		if err == nil {
+			t.Fatal("expected failure")
+		}
+		if strings.Contains(err.Error()+logs.String(), "private-sample") {
+			t.Error("an error or log exposed a query value")
+		}
+	}
+}
+
 func TestRetryDelayPrefersTheServersAnswer(t *testing.T) {
+	if got := retryDelay("10000000000", 1); got != maxRetryAfter {
+		t.Errorf("overflowing delay: %v", got)
+	}
+	future := time.Now().UTC().Add(time.Hour).Format(http.TimeFormat)
+	if got := retryDelay(future, 1); got != maxRetryAfter {
+		t.Errorf("date delay: %v", got)
+	}
 	got := retryDelay("3", 1)
 	if got != 3*time.Second {
 		t.Errorf("delay = %v, want the Retry-After the server named", got)
@@ -560,6 +584,30 @@ func TestASessionNotSavedYetIsRenewedWithoutTouchingTheSavedOne(t *testing.T) {
 	}
 }
 
+func TestSessionChangesRequireTheLockAndCurrentTokens(t *testing.T) {
+	c := New(Options{Logger: slog.New(slog.DiscardHandler)})
+	store := savedAs(c, SavedTokens{UID: "uid", Access: "old", Refresh: "old-refresh"})
+	store.holdErr = context.Canceled
+	if err := c.Establish(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Errorf("Establish without a lock: %v", err)
+	}
+	for _, step := range []string{"hold", "read"} {
+		if step == "read" {
+			store.holdErr = nil
+			store.readErr = context.Canceled
+		}
+		if err := c.Persist(t.Context()); !errors.Is(err, context.Canceled) {
+			t.Errorf("Persist after failed %s: %v", step, err)
+		}
+		if err := c.renewSession(t.Context(), "old"); !errors.Is(err, context.Canceled) {
+			t.Errorf("renewal after failed %s: %v", step, err)
+		}
+		if store.saves != 0 {
+			t.Errorf("%d writes after failed %s", store.saves, step)
+		}
+	}
+}
+
 func TestPersistTakesUpTokensRenewedElsewhereBeforeSaving(t *testing.T) {
 	c := New(Options{Logger: slog.New(slog.DiscardHandler)})
 	store := savedAs(c, SavedTokens{UID: "uid", Access: "old", Refresh: "old-refresh"})
@@ -639,11 +687,12 @@ func TestARedirectIsFollowedOnlyWithinItsHost(t *testing.T) {
 }
 
 type memoryStore struct {
-	mu      sync.Mutex
-	client  *Client
-	saved   SavedTokens
-	saves   int
-	saveErr error
+	mu               sync.Mutex
+	client           *Client
+	saved            SavedTokens
+	saves            int
+	saveErr          error
+	holdErr, readErr error
 }
 
 func savedAs(c *Client, saved SavedTokens) *memoryStore {
@@ -653,12 +702,12 @@ func savedAs(c *Client, saved SavedTokens) *memoryStore {
 	return store
 }
 
-func (m *memoryStore) Hold(context.Context) (func(), error) { return func() {}, nil }
+func (m *memoryStore) Hold(context.Context) (func(), error) { return func() {}, m.holdErr }
 
 func (m *memoryStore) Saved() (SavedTokens, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.saved, nil
+	return m.saved, m.readErr
 }
 
 func (m *memoryStore) Save() error {

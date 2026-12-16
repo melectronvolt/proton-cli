@@ -63,16 +63,23 @@ func Compromised(ctx context.Context, client *http.Client, password string) (boo
 	// about how many hashes are in it.
 	req.Header.Set("Add-Padding", "true")
 
-	res, err := client.Do(req)
+	// Aucun renvoi vers un autre service, même en cas de redirection HTTP.
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := direct.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("reaching %s: %w", Host, err)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		// L'erreur HTTP brute contient une partie de l'empreinte dans l'URL.
+		return false, fmt.Errorf("could not reach %s", Host)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
 	if res.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("%s answered %s", Host, res.Status)
+		return false, fmt.Errorf("%s answered HTTP %d", Host, res.StatusCode)
 	}
 
 	found, err := holds(res.Body, suffix)
@@ -97,9 +104,12 @@ func holds(body io.Reader, suffix string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = gz.Close() }()
-	text, err := io.ReadAll(io.LimitReader(gz, maxBucket))
+	text, err := io.ReadAll(io.LimitReader(gz, maxBucket+1))
 	if err != nil {
 		return false, err
+	}
+	if len(text) > maxBucket {
+		return false, fmt.Errorf("response exceeds %d bytes", maxBucket)
 	}
 	for line := range strings.Lines(string(text)) {
 		candidate, _, _ := strings.Cut(strings.TrimSpace(line), ":")

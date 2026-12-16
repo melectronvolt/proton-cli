@@ -15,6 +15,25 @@ import (
 	"github.com/roman-16/proton-cli/internal/proton"
 )
 
+// Le serveur de test présente un certificat local. Seul le client utilisé
+// ici lui fait confiance et la configuration est restaurée à la fin du test.
+func storageServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	previous := blockClient.Transport
+	blockClient.Transport = server.Client().Transport
+	t.Cleanup(func() { blockClient.Transport = previous })
+	return server
+}
+
+func TestStorageRequiresHTTPSBeforeSendingAToken(t *testing.T) {
+	for _, target := range []string{"http://example.invalid", "https://user@example.invalid/path", "/local", "https:///path"} {
+		if _, err := blockRequest(t.Context(), http.MethodGet, target, nil); !errors.Is(err, errStorageURL) {
+			t.Error("accepted an unsafe storage address")
+		}
+	}
+}
+
 // shrinkBackoff makes retry backoff negligible for the duration of a test so
 // the retry paths run fast, restoring the production value afterwards.
 func shrinkBackoff(t *testing.T) {
@@ -64,7 +83,7 @@ func TestRetryAfter(t *testing.T) {
 	if got := retryAfter("0", 0); got != 0 {
 		t.Errorf("retryAfter(0) = %v, want 0", got)
 	}
-	if got := retryAfter("999999", 0); got != blockMaxRateLimit {
+	if got := retryAfter("10000000000", 0); got != blockMaxRateLimit {
 		t.Errorf("retryAfter(huge) = %v, want cap %v", got, blockMaxRateLimit)
 	}
 	if got := retryAfter("", 3); got != backoffDelay(3) {
@@ -93,7 +112,7 @@ func TestTokenRejected(t *testing.T) {
 func TestUploadBlockRetriesTransientThenSucceeds(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&hits, 1) < 3 {
 			http.Error(w, "boom", http.StatusBadGateway)
 			return
@@ -114,7 +133,7 @@ func TestUploadBlockRetriesTransientThenSucceeds(t *testing.T) {
 func TestUploadBlockHonorsRateLimit(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&hits, 1) == 1 {
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -136,7 +155,7 @@ func TestUploadBlockHonorsRateLimit(t *testing.T) {
 func TestUploadBlockRefreshesOnTokenRejection(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		if r.Header.Get("pm-storage-token") == "stale" {
 			http.Error(w, "gone", http.StatusNotFound)
@@ -166,7 +185,7 @@ func TestUploadBlockRefreshesOnTokenRejection(t *testing.T) {
 // TestUploadBlockProactiveTokenRefresh refreshes a link whose token is already
 // older than the TTL before even attempting the upload.
 func TestUploadBlockProactiveTokenRefresh(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("pm-storage-token") != "fresh" {
 			http.Error(w, "stale token used", http.StatusNotFound)
 			return
@@ -187,7 +206,7 @@ func TestUploadBlockProactiveTokenRefresh(t *testing.T) {
 func TestUploadBlockFatalOn4xx(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		http.Error(w, "bad", http.StatusBadRequest)
 	}))
@@ -205,7 +224,7 @@ func TestUploadBlockFatalOn4xx(t *testing.T) {
 func TestUploadBlockExhaustsRetries(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		http.Error(w, "boom", http.StatusBadGateway)
 	}))
@@ -225,7 +244,7 @@ func TestUploadBlockRespectsContextCancel(t *testing.T) {
 	blockRetryBaseDelay = time.Hour // force a long backoff so cancellation wins
 	t.Cleanup(func() { blockRetryBaseDelay = prev })
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusBadGateway)
 	}))
 	defer srv.Close()
@@ -245,7 +264,7 @@ func TestUploadBlockRespectsContextCancel(t *testing.T) {
 func TestDownloadBlockRetriesThenSucceeds(t *testing.T) {
 	shrinkBackoff(t)
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&hits, 1) < 3 {
 			http.Error(w, "boom", http.StatusBadGateway)
 			return
@@ -384,7 +403,7 @@ func TestRequestBlockLinksNonRetryable(t *testing.T) {
 // to wherever a redirect pointed.
 func TestABlockTransferDoesNotCarryItsTokenToAnotherHost(t *testing.T) {
 	var elsewhere atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	other := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		elsewhere.Add(1)
 		if r.Header.Get("pm-storage-token") != "" {
 			t.Error("the storage token followed a redirect to another host")
@@ -393,7 +412,7 @@ func TestABlockTransferDoesNotCarryItsTokenToAnotherHost(t *testing.T) {
 	}))
 	defer other.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, other.URL, http.StatusFound)
 	}))
 	defer srv.Close()
@@ -413,7 +432,7 @@ func TestABlockTransferDoesNotCarryItsTokenToAnotherHost(t *testing.T) {
 func TestABlockLargerThanABlockIsRefused(t *testing.T) {
 	shrinkBackoff(t)
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(make([]byte, storedBlockLimit+1))
@@ -433,7 +452,7 @@ func TestABlockLargerThanABlockIsRefused(t *testing.T) {
 // was talking to, which is a credential for the block it names.
 func TestAStorageFailureQuotesNoUrlOrBody(t *testing.T) {
 	shrinkBackoff(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"URL":"https://storage.proton.me/x?token=eyJhbGciOi"}`, http.StatusBadRequest)
 	}))
 	defer srv.Close()

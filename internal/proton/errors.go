@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 
 	"github.com/roman-16/proton-cli/internal/profile"
 )
@@ -31,7 +33,28 @@ func (unauthorized) Is(target error) bool {
 
 type NetworkError struct{ Err error }
 
-func (e *NetworkError) Error() string { return "request failed: " + e.Err.Error() }
+// net/http inclut l’URL complète dans ses erreurs. Elle peut contenir
+// un code privé, un terme de recherche ou un lien de partage. Garder la cause
+// pour errors.Is, sans la recopier dans le terminal ni dans les journaux.
+func (e *NetworkError) Error() string {
+	if _, isURL := e.Err.(*url.Error); !isURL {
+		// Les erreurs de stockage ne contiennent déjà que l'opération et le statut.
+		return "request failed: " + e.Err.Error()
+	}
+	var dns *net.DNSError
+	var timeout net.Error
+	switch {
+	case errors.Is(e.Err, errRestricted):
+		return errRestricted.Error()
+	case errors.Is(e.Err, context.Canceled):
+		return "request cancelled"
+	case errors.Is(e.Err, context.DeadlineExceeded), errors.As(e.Err, &timeout) && timeout.Timeout():
+		return "request timed out"
+	case errors.As(e.Err, &dns):
+		return "request failed: DNS lookup failed"
+	}
+	return "network request failed"
+}
 func (e *NetworkError) Unwrap() error { return e.Err }
 func (e *NetworkError) ExitCode() int { return 5 }
 

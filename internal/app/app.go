@@ -297,9 +297,8 @@ func (a *App) Forget(ctx context.Context, name profile.Name, local bool) error {
 	if err := a.SignOut(ctx, name, local); err != nil {
 		return err
 	}
-	if err := session.DropLock(name); err != nil {
-		return err
-	}
+	// Le fichier de verrouillage vide doit rester en place. Le supprimer
+	// créerait deux verrous indépendants si une autre commande l'a déjà ouvert.
 	if err := Seen(name).Clear(); err != nil {
 		return err
 	}

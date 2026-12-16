@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -684,7 +683,7 @@ func containsString(haystack []string, needle string) bool {
 // requests, the signatures and the bodies a test can look at.
 func linkUpload(t *testing.T, tree *publicTree, u *keys.Unlocked) (*Service, *stubDoer) {
 	t.Helper()
-	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	storage := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(storage.Close)

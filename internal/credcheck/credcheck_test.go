@@ -148,3 +148,24 @@ func TestOnlyTheBucketLeavesTheMachine(t *testing.T) {
 		t.Error("the request should ask for padding, so a bucket's size says nothing")
 	}
 }
+
+func TestIncompleteBucketCannotClearAPassword(t *testing.T) {
+	b := gzipped(t, strings.Repeat("x", maxBucket+1))
+	if _, err := holds(bytes.NewReader(b), "000"); err == nil {
+		t.Fatal("oversized answer treated as complete")
+	}
+}
+
+func TestTheBucketRequestStaysOnItsHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/second" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "https://other.invalid/second", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	if _, err := at(t, srv, "dummy value"); err == nil {
+		t.Error("followed the redirect")
+	}
+}

@@ -188,7 +188,10 @@ func (c *Client) Establish(ctx context.Context) error {
 	if store == nil {
 		return nil
 	}
-	release := c.hold(ctx, store)
+	release, err := store.Hold(ctx)
+	if err != nil {
+		return err
+	}
 	defer release()
 	if err := store.Save(); err != nil {
 		return err
@@ -204,10 +207,13 @@ func (c *Client) Persist(ctx context.Context) error {
 	if store == nil || !c.sessionSaved() {
 		return nil
 	}
-	release := c.hold(ctx, store)
+	release, err := store.Hold(ctx)
+	if err != nil {
+		return err
+	}
 	defer release()
-	if c.reconcile(ctx, store) == standingGone {
-		return c.expired()
+	if _, err := c.reconcile(ctx, store); err != nil {
+		return err
 	}
 	return store.Save()
 }
@@ -224,44 +230,25 @@ func (c *Client) sessionSaved() bool {
 	return c.uid != "" && c.uid == c.savedUID
 }
 
-func (c *Client) hold(ctx context.Context, store Store) func() {
-	release, err := store.Hold(ctx)
-	if err != nil {
-		// Recorded and not counted: the session is changed without the lock, and
-		// a save that fails for the same reason says so on screen.
-		c.log.DebugContext(ctx, "the session is changed without its lock", "error", err.Error())
-		return func() {}
-	}
-	return release
-}
-
-type standing int
-
-const (
-	standingSame standing = iota
-	standingNewer
-	standingGone
-)
-
-func (c *Client) reconcile(ctx context.Context, store Store) standing {
+// Après acquisition du verrou, relire la session. Si un autre processus a
+// déjà renouvelé les jetons, les reprendre sans les redemander au serveur.
+// Une erreur de lecture interdit de réécrire un état potentiellement plus récent.
+func (c *Client) reconcile(ctx context.Context, store Store) (renewed bool, err error) {
 	saved, err := store.Saved()
 	if err != nil {
-		// Recorded and not counted: this run carries on with the session it
-		// holds, and a save that fails for the same reason says so on screen.
-		c.log.DebugContext(ctx, "the saved session could not be read", "error", err.Error())
-		return standingSame
+		return false, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case saved.UID != c.uid:
-		return standingGone
+		return false, c.expired()
 	case saved.Access != c.acc:
 		c.acc, c.ref = saved.Access, saved.Refresh
 		c.log.DebugContext(ctx, "adopted a session refreshed elsewhere")
-		return standingNewer
+		return true, nil
 	}
-	return standingSame
+	return false, nil
 }
 
 func (c *Client) expired() error { return unauthorized{profile: c.profile} }
@@ -618,13 +605,13 @@ func (c *Client) renewSession(ctx context.Context, failed string) error {
 		}
 		return nil
 	}
-	release := c.hold(ctx, store)
+	release, err := store.Hold(ctx)
+	if err != nil {
+		return err
+	}
 	defer release()
-	switch c.reconcile(ctx, store) {
-	case standingNewer:
-		return nil
-	case standingGone:
-		return c.expired()
+	if renewed, err := c.reconcile(ctx, store); err != nil || renewed {
+		return err
 	}
 	if err := c.refreshAuth(ctx); err != nil {
 		return c.sessionRefused(err)
@@ -706,7 +693,7 @@ func (c *Client) doOnce(ctx context.Context, req Request) (*Response, error) {
 
 	r, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), u, body)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid request method or URL")
 	}
 	if req.ContentType != "" {
 		r.Header.Set("Content-Type", req.ContentType)
@@ -731,10 +718,11 @@ func (c *Client) doOnce(ctx context.Context, req Request) (*Response, error) {
 	start := time.Now()
 	resp, err := c.hc.Do(r)
 	if err != nil {
+		failure := &NetworkError{Err: err}
 		c.log.Debug("api request failed",
-			"method", req.Method, "path", req.Path, "error", err,
+			"method", req.Method, "path", req.Path, "error", failure,
 			"duration_ms", time.Since(start).Milliseconds())
-		return nil, &NetworkError{Err: err}
+		return nil, failure
 	}
 	defer func() { _ = resp.Body.Close() }()
 	buf, err := io.ReadAll(resp.Body)
@@ -799,7 +787,7 @@ func encodeBody(b any) (io.Reader, error) {
 }
 
 func retryDelay(retryAfter string, attempt int) time.Duration {
-	if d, ok := namedDelay(retryAfter); ok {
+	if d, ok := RetryAfter(retryAfter, maxRetryAfter); ok {
 		return d
 	}
 	d := backoffFloor
@@ -812,19 +800,17 @@ func retryDelay(retryAfter string, attempt int) time.Duration {
 	return d/2 + time.Duration(rand.Int64N(int64(d/2)+1))
 }
 
-func namedDelay(retryAfter string) (time.Duration, bool) {
-	if retryAfter == "" {
-		return 0, false
+// RetryAfter borne le nombre de secondes avant la conversion en nanosecondes.
+// L'API et le stockage de Drive appliquent deux plafonds différents.
+func RetryAfter(header string, limit time.Duration) (time.Duration, bool) {
+	value := strings.TrimSpace(header)
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil && secs >= 0 {
+		return time.Duration(min(secs, int64(limit/time.Second))) * time.Second, true
 	}
-	secs, err := strconv.Atoi(strings.TrimSpace(retryAfter))
-	if err != nil || secs < 0 {
-		return 0, false
+	if at, err := http.ParseTime(value); err == nil {
+		return min(limit, max(0, time.Until(at))), true
 	}
-	d := time.Duration(secs) * time.Second
-	if d > maxRetryAfter {
-		d = maxRetryAfter
-	}
-	return d, true
+	return 0, false
 }
 
 // refreshAuth exchanges the refresh token for a new pair.

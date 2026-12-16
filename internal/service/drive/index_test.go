@@ -70,7 +70,7 @@ func newIndexedTree(t *testing.T) *indexedTree {
 	}
 
 	d := &indexedTree{s: s, tr: tr, doer: doer, blocks: map[string][]byte{}}
-	d.storage = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	d.storage = storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		block, ok := d.blocks[strings.TrimPrefix(r.URL.Path, "/")]
 		if !ok {
 			http.Error(w, "no such block", http.StatusNotFound)

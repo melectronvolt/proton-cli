@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -368,7 +367,7 @@ func TestOnlyALiveMatchOfNameAndContentIsADuplicate(t *testing.T) {
 func TestAPhotoUploadRecordsTheContentItStreamed(t *testing.T) {
 	dc, hashKey := photoLibrary(t)
 	nameHash, contentHash := hashes(t, hashKey, "IMG_0001.JPG", "the photo")
-	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	storage := storageServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(storage.Close)

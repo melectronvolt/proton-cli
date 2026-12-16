@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/proton"
@@ -42,6 +40,18 @@ const (
 var blockRetryBaseDelay = 500 * time.Millisecond
 
 var blockClient = &http.Client{CheckRedirect: proton.SameOrigin}
+
+var errStorageURL = errors.New("the storage service requires an HTTPS URL without credentials")
+
+// Les adresses de stockage sont fournies par le service. Vérifier la première
+// destination avant d'ajouter le jeton du bloc. SameOrigin contrôle les suivantes.
+func blockRequest(ctx context.Context, method, target string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil || req.URL.Fragment != "" {
+		return nil, errStorageURL
+	}
+	return req, nil
+}
 
 // storageError is what a block transfer failed with, said without quoting what
 // failed.
@@ -100,12 +110,8 @@ func backoffDelay(attempt int) time.Duration {
 }
 
 func retryAfter(header string, attempt int) time.Duration {
-	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && secs >= 0 {
-		d := time.Duration(secs) * time.Second
-		if d > blockMaxRateLimit {
-			d = blockMaxRateLimit
-		}
-		return d
+	if delay, ok := proton.RetryAfter(header, blockMaxRateLimit); ok {
+		return delay
 	}
 	return backoffDelay(attempt)
 }
@@ -134,7 +140,7 @@ func putBlock(ctx context.Context, link uploadLink, data []byte) (status int, re
 	buf.Write(data)
 	buf.WriteString("\r\n--" + boundary + "--\r\n")
 
-	req, err := http.NewRequestWithContext(ctx, "POST", link.BareURL, bytes.NewReader(buf.Bytes()))
+	req, err := blockRequest(ctx, "POST", link.BareURL, bytes.NewReader(buf.Bytes()))
 	if err != nil {
 		return 0, "", storageFailed("upload", 0, err)
 	}
@@ -166,7 +172,7 @@ func uploadBlock(ctx context.Context, index int, data []byte, link uploadLink, r
 		if err == nil && status >= 200 && status < 300 {
 			return nil
 		}
-		if attempt >= blockMaxRetries {
+		if attempt >= blockMaxRetries || errors.Is(err, errStorageURL) {
 			if err != nil {
 				return fmt.Errorf("upload block %d: %w", index, err)
 			}
@@ -199,7 +205,7 @@ func uploadBlock(ctx context.Context, index int, data []byte, link uploadLink, r
 }
 
 func getBlock(ctx context.Context, url, token string) (data []byte, status int, retryAfterHdr string, err error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := blockRequest(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, 0, "", storageFailed("download", 0, err)
 	}
@@ -237,7 +243,7 @@ func downloadBlock(ctx context.Context, url, token string) ([]byte, error) {
 		if errors.Is(err, errBlockTooLarge) {
 			return nil, err
 		}
-		if attempt >= blockMaxRetries {
+		if attempt >= blockMaxRetries || errors.Is(err, errStorageURL) {
 			if err != nil {
 				return nil, err
 			}
