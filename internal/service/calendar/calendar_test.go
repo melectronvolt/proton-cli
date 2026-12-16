@@ -473,3 +473,21 @@ func TestRoleWordNamesWhatParseAttendeeRead(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncRequiresOneAnswerPerEvent(t *testing.T) {
+	const first = `{"Index":0,"Response":{"Code":1000,"Event":{"ID":"first"}}}`
+	const second = `{"Index":1,"Response":{"Code":1000,"Event":{"ID":"second"}}}`
+	for _, tc := range []struct{ entries, want string }{
+		{second + "," + first, "first,second"},
+		{first, ""}, {first + "," + first, ""},
+		{first + `,{"Index":2,"Response":{"Code":1000,"Event":{"ID":"extra"}}}`, ""},
+		{first + `,{"Index":1,"Response":{"Code":2501,"Event":{"ID":"refused"}}}`, ""},
+		{first + `,{"Index":1,"Response":{"Code":1000}}`, "first,removed"},
+	} {
+		d := &routeDoer{handler: func(proton.Request) ([]byte, error) { return []byte(`{"Responses":[` + tc.entries + `]}`), nil }}
+		ids, err := New(d, nil).sync(t.Context(), "cal", "member", []syncOp{{"Event": 1}, deleteOp("removed")})
+		if (tc.want == "") != (err != nil) || strings.Join(ids, ",") != tc.want {
+			t.Errorf("%s: got %v, %v", tc.entries, ids, err)
+		}
+	}
+}

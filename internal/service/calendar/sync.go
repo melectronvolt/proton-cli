@@ -196,16 +196,10 @@ func (s *Service) syncBatch(ctx context.Context, calendarID, memberID string, op
 	if len(ops) == 0 {
 		return nil, nil
 	}
-	var r struct {
-		Responses []struct {
-			Index    int
-			Response struct {
-				Code  int
-				Error string
-				Event struct{ ID string }
-			}
-		}
-	}
+	var r proton.Batch[struct {
+		proton.BatchStatus
+		Event struct{ ID string }
+	}]
 	body := map[string]any{"MemberID": memberID, "Events": ops}
 	if isImport {
 		body["IsImport"] = 1
@@ -216,18 +210,24 @@ func (s *Service) syncBatch(ctx context.Context, calendarID, memberID string, op
 	}, &r); err != nil {
 		return nil, err
 	}
-	// Proton answers a batch inside a 200, so whether an event was written is in
-	// the entry rather than in the status. A refusal read as an empty ID would be
-	// reported as a success that changed nothing.
-	written := make([]string, 0, len(r.Responses))
-	for _, resp := range r.Responses {
-		if resp.Response.Error != "" {
-			return nil, fmt.Errorf("%s", resp.Response.Error)
+	answers, err := r.Ordered(len(ops))
+	if err != nil {
+		return nil, err
+	}
+	written := make([]string, len(ops))
+	for i, answer := range answers {
+		if reason := answer.Refusal(); reason != "" {
+			return nil, fmt.Errorf("event %d: %s", i+1, reason)
 		}
-		if resp.Response.Event.ID == "" {
-			return nil, fmt.Errorf("nothing came back about event %d", resp.Index)
+		id := answer.Event.ID
+		if id == "" && ops[i]["Event"] == nil {
+			// Une suppression réussie peut ne plus avoir d'événement à renvoyer.
+			id, _ = ops[i]["ID"].(string)
 		}
-		written = append(written, resp.Response.Event.ID)
+		if id == "" {
+			return nil, fmt.Errorf("nothing came back about event %d", i+1)
+		}
+		written[i] = id
 	}
 	return written, nil
 }

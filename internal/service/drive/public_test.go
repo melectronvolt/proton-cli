@@ -281,6 +281,12 @@ func (p *publicTree) answers(t *testing.T) func(proton.Request) []byte {
 	folders := "/drive/unauth/v2/volumes/" + testVolumeID + "/folders/"
 	return func(r proton.Request) []byte {
 		switch {
+		case strings.HasSuffix(r.Path, "/remove-mine"):
+			var responses []map[string]any
+			for _, id := range r.Body.(map[string]any)["LinkIDs"].([]string) {
+				responses = append(responses, map[string]any{"LinkID": id, "Response": map[string]int{"Code": 1000}})
+			}
+			return []byte(object(t, map[string]any{"Responses": responses}))
 		case r.Method == "GET" && strings.HasPrefix(r.Path, folders):
 			parent := strings.TrimSuffix(strings.TrimPrefix(r.Path, folders), "/children")
 			return []byte(object(t, map[string]any{"LinkIDs": p.children[parent], "More": false}))

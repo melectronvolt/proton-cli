@@ -127,8 +127,11 @@ func (a *recordingAPI) Do(_ context.Context, req proton.Request) (*proton.Respon
 	return &proton.Response{Status: 200, Body: []byte(`{"Code":1000}`)}, nil
 }
 
-func (a *recordingAPI) Decode(_ context.Context, req proton.Request, out any) error {
+func (a *recordingAPI) Decode(ctx context.Context, req proton.Request, out any) error {
 	a.record(req)
+	if _, ok := out.(*proton.Batch[proton.BatchStatus]); ok {
+		return (&batchAPI{}).Decode(ctx, req, out)
+	}
 	if out == nil {
 		return nil
 	}
@@ -213,6 +216,7 @@ type batchAPI struct {
 	sent      []map[string]any
 	refuse    map[string]string
 	anonymous bool
+	partial   bool
 }
 
 func (a *batchAPI) Do(context.Context, proton.Request) (*proton.Response, error) {
@@ -233,6 +237,9 @@ func (a *batchAPI) Decode(_ context.Context, req proton.Request, out any) error 
 			answer["ID"] = id
 		}
 		responses = append(responses, answer)
+	}
+	if a.partial && len(responses) > 0 {
+		responses = responses[1:]
 	}
 	b, err := json.Marshal(map[string]any{"Code": 1001, "Responses": responses})
 	if err != nil {
@@ -275,5 +282,12 @@ func TestABatchNamesWhatProtonRefused(t *testing.T) {
 		if at, ok := api.sent[0]["ExpirationTime"]; !ok || at != nil {
 			t.Errorf("never sent ExpirationTime %v, want null", at)
 		}
+	}
+}
+
+func TestMissingMessageAnswerIsNotSuccess(t *testing.T) {
+	api := &batchAPI{partial: true}
+	if _, err := New(api, testKeys(nil)).Label(t.Context(), []string{"a", "b"}, labelArchive); err == nil {
+		t.Fatal("incomplete reply counted as a successful change")
 	}
 }

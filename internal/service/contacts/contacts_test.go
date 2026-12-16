@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -696,6 +697,8 @@ func (d *bookDoer) Decode(_ context.Context, r proton.Request, out any) error {
 				"Code": 1000, "Contact": map[string]any{"ID": fmt.Sprintf("c%d", i), "ContactEmails": addresses},
 			}})
 		}
+		// Le serveur peut terminer les fiches dans un autre ordre.
+		slices.Reverse(responses)
 		payload = map[string]any{"Responses": responses}
 	case r.Method == "PUT" && r.Path == "/contacts/v4/contacts/emails/label":
 		body := r.Body.(map[string]any)

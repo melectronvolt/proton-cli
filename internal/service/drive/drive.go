@@ -730,31 +730,18 @@ func (s *Service) linkBatches(ctx context.Context, linkIDs []string,
 	request func(batch []string) proton.Request) ([]Refused, error) {
 	var refused []Refused
 	for _, batch := range chunk(linkIDs, linkBatch) {
-		var r struct {
-			Responses []struct {
-				LinkID   string
-				Response struct {
-					Code  int
-					Error string
-				}
-			}
-		}
+		var r proton.Batch[proton.BatchStatus]
 		if err := s.C.Decode(ctx, request(batch), &r); err != nil {
 			return refused, err
 		}
-		for i, answer := range r.Responses {
-			if proton.Succeeded(answer.Response.Code) {
-				continue
+		answers, err := r.ForIDs(batch)
+		if err != nil {
+			return refused, err
+		}
+		for i, answer := range answers {
+			if reason := answer.Refusal(); reason != "" {
+				refused = append(refused, Refused{LinkID: batch[i], Reason: reason})
 			}
-			id := answer.LinkID
-			if id == "" && i < len(batch) {
-				id = batch[i]
-			}
-			reason := answer.Response.Error
-			if reason == "" {
-				reason = "Proton did not accept it"
-			}
-			refused = append(refused, Refused{LinkID: id, Reason: reason})
 		}
 	}
 	return refused, nil

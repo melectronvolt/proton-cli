@@ -39,34 +39,21 @@ func (s *Service) batch(ctx context.Context, path string, ids []string, fields m
 			body = map[string]any{}
 		}
 		body["IDs"] = chunk
-		var r struct {
-			Responses []struct {
-				ID       string
-				Response struct {
-					Code  int
-					Error string
-				}
-			}
-		}
+		var r proton.Batch[proton.BatchStatus]
 		if err := s.C.Decode(ctx, proton.Request{Method: "PUT", Path: path, Body: body}, &r); err != nil {
 			return refused, err
 		}
 		before := len(refused)
 		code := 0
-		for i, answer := range r.Responses {
-			if proton.Succeeded(answer.Response.Code) {
-				continue
+		answers, err := r.ForIDs(chunk)
+		if err != nil {
+			return refused, err
+		}
+		for i, answer := range answers {
+			if reason := answer.Refusal(); reason != "" {
+				refused = append(refused, Refused{ID: chunk[i], Reason: reason})
+				code = answer.Code
 			}
-			id := answer.ID
-			if id == "" && i < len(chunk) {
-				id = chunk[i]
-			}
-			reason := answer.Response.Error
-			if reason == "" {
-				reason = "Proton did not accept it"
-			}
-			refused = append(refused, Refused{ID: id, Reason: reason})
-			code = answer.Response.Code
 		}
 		if n := len(refused) - before; n > 0 {
 			// Recorded and not counted: every refusal is named on screen, and the

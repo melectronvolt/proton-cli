@@ -216,8 +216,11 @@ func (f *fakeDoer) Do(_ context.Context, r proton.Request) (*proton.Response, er
 	return &proton.Response{Status: 200, Body: []byte(`{"Code":1000}`)}, nil
 }
 
-func (f *fakeDoer) Decode(_ context.Context, r proton.Request, _ any) error {
+func (f *fakeDoer) Decode(ctx context.Context, r proton.Request, out any) error {
 	f.last = r
+	if _, ok := out.(*proton.Batch[proton.BatchStatus]); ok {
+		return (&batchAPI{}).Decode(ctx, r, out)
+	}
 	return nil
 }
 

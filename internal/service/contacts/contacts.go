@@ -449,6 +449,24 @@ func (s *Service) Resolve(ctx context.Context, r string) (string, error) {
 	return c.ID, nil
 }
 
+type contactAnswer struct {
+	proton.BatchStatus
+	Contact struct {
+		ID            string
+		ContactEmails []struct{ ID, Email string }
+	}
+}
+
+func (a contactAnswer) refusal() string {
+	if why := a.Refusal(); why != "" {
+		return why
+	}
+	if a.Contact.ID == "" {
+		return "Proton returned no contact ID"
+	}
+	return ""
+}
+
 func (s *Service) Create(ctx context.Context, nc NewContact) (string, error) {
 	if nc.Name == "" && len(nc.Emails) == 0 {
 		return "", fmt.Errorf("name or email is required")
@@ -472,32 +490,18 @@ func (s *Service) Create(ctx context.Context, nc NewContact) (string, error) {
 		"Overwrite": 0,
 		"Labels":    0,
 	}
-	var r struct {
-		Responses []struct {
-			Response struct {
-				Code    int
-				Error   string
-				Contact struct{ ID string }
-			}
-		}
-	}
+	var r proton.Batch[contactAnswer]
 	if err := s.C.Decode(ctx, proton.Request{Method: "POST", Path: "/contacts/v4/contacts", Body: body}, &r); err != nil {
 		return "", err
 	}
-	// Proton answers this endpoint in batches, so whether the contact was taken is
-	// inside a 200 rather than in its status. A card it would not have is an error
-	// here, not an empty ID handed back as though it had worked.
-	if len(r.Responses) == 0 {
-		return "", fmt.Errorf("nothing came back about the contact")
+	answers, err := r.Ordered(1)
+	if err != nil {
+		return "", err
 	}
-	res := r.Responses[0].Response
-	if res.Contact.ID == "" {
-		if res.Error != "" {
-			return "", fmt.Errorf("%s", res.Error)
-		}
-		return "", fmt.Errorf("the contact was refused, and no reason was given")
+	if reason := answers[0].refusal(); reason != "" {
+		return "", fmt.Errorf("%s", reason)
 	}
-	return res.Contact.ID, nil
+	return answers[0].Contact.ID, nil
 }
 
 // Update lays a patch over a contact and writes it back, returning the verdict
@@ -690,18 +694,7 @@ func (s *Service) Import(ctx context.Context, documents []string, opts ImportOpt
 		if len(pending) == 0 {
 			return nil
 		}
-		var r struct {
-			Responses []struct {
-				Response struct {
-					Code    int
-					Error   string
-					Contact struct {
-						ID            string
-						ContactEmails []struct{ ID, Email string }
-					}
-				}
-			}
-		}
+		var r proton.Batch[contactAnswer]
 		// Overwrite, because a card carries the UID of the contact it is, and a
 		// file being read back is the same contact rather than a second one with
 		// the same name. This is what makes an export a backup: edit the file,
@@ -713,20 +706,17 @@ func (s *Service) Import(ctx context.Context, documents []string, opts ImportOpt
 		}, &r); err != nil {
 			return err
 		}
-		for i, resp := range r.Responses {
-			var offer offered
-			if i < len(offers) {
-				offer = offers[i]
-			}
-			ct := resp.Response.Contact
-			if ct.ID == "" {
-				reason := resp.Response.Error
-				if reason == "" {
-					reason = "Proton did not accept it"
-				}
+		answers, err := r.Ordered(len(offers))
+		if err != nil {
+			return err
+		}
+		for i, answer := range answers {
+			offer := offers[i]
+			if reason := answer.refusal(); reason != "" {
 				res.Skipped = append(res.Skipped, SkippedContact{Name: offer.name, Reason: reason})
 				continue
 			}
+			ct := answer.Contact
 			res.Imported = append(res.Imported, ct.ID)
 			for _, e := range ct.ContactEmails {
 				for _, name := range offer.groups[canonicalEmail(e.Email)] {
