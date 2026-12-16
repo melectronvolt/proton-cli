@@ -60,9 +60,13 @@ func (s *Service) meetingFor(ctx context.Context, ck *calKeys, title string) (*m
 	return m, ical.Conference{ID: m.Name, URL: m.URL, Provider: ical.ProviderMeet, Host: ck.email}, nil
 }
 
-// withMeet gives an event a Proton Meet link or takes it away, as the patch
-// says. unchanged reports a patch that asked for what the event already is.
-func (s *Service) withMeet(ctx context.Context, ck *calKeys, p EventPatch, v ical.VEvent, isOrganizer int) (out ical.VEvent, made *meet.Meeting, unchanged bool, err error) {
+// Vérifier les horaires avant de réserver une réunion. Si la demande
+// correspond déjà au lien en place, unchanged évite de le recréer.
+func (s *Service) applyPatch(ctx context.Context, ck *calKeys, p EventPatch, v ical.VEvent, isOrganizer int) (out ical.VEvent, made *meet.Meeting, unchanged bool, err error) {
+	v, err = p.apply(v)
+	if err != nil {
+		return v, nil, false, err
+	}
 	if p.Meet == nil {
 		return v, nil, false, nil
 	}

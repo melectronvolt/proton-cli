@@ -373,6 +373,9 @@ func eventsUpdateCmd() *cobra.Command {
 				return kit.Fail("--onwards needs a reference that names an occurrence.").
 					Hint("`events list` prints one, as CALENDAR/EVENT@2026-04-16T09:00")
 			}
+			if occurrence != "" && !onwards && c.Changed("rrule") {
+				return kit.Fail("One occurrence cannot have a recurrence rule.").Hint("use --onwards or name the whole series")
+			}
 			reached, err := reachOf(c, calID, eventID, occurrence)
 			if err != nil {
 				return err
@@ -381,11 +384,30 @@ func eventsUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			moved, err := reached.moved(patch)
+			if err != nil {
+				return err
+			}
+			extra := reached.extra()
+			var lost string
+			if (reached.series || onwards) && (patch.TouchesTimes() || patch.RRule != nil) {
+				dates, err := reached.changes.Removed(patch)
+				if err != nil {
+					return err
+				}
+				if len(dates) > 0 {
+					if extra == nil {
+						extra = map[string]any{}
+					}
+					extra["removed_exceptions"] = dates
+					lost = "dropping " + ui.Quantity(len(dates), "exceptions") + " (" + strings.Join(dates, ", ") + ")"
+				}
+			}
 			var res *calsvc.EventResult
 			if err := kit.Mutate(c, ui.ResultSpec{
 				Action: ui.Updated, Kind: "events", Count: 1, Name: reached.name(d.title),
-				IDs: []string{calsvc.Reference(calID, eventID, occurrence)}, Preview: reached.preview(), Extra: reached.extra(),
-				Detail: clauses(reached.clause(occurrence, onwards), reached.moved(patch), length, meetClause(patch.Meet)),
+				IDs: []string{calsvc.Reference(calID, eventID, occurrence)}, Preview: reached.preview(), Extra: extra,
+				Detail: clauses(reached.clause(occurrence, onwards), moved, length, meetClause(patch.Meet), lost),
 			}, func() error {
 				var err error
 				switch {
@@ -515,11 +537,12 @@ func lengthClause(dur time.Duration, fromCalendar bool) string {
 const previewSample = 20
 
 type reach struct {
-	title  string
-	allDay bool
-	rows   []calsvc.Event
-	total  *int
-	series bool
+	changes calsvc.Exceptions
+	title   string
+	allDay  bool
+	rows    []calsvc.Event
+	total   *int
+	series  bool
 }
 
 func reachOf(c *kit.Invocation, calID, eventID, occurrence string) (*reach, error) {
@@ -529,13 +552,13 @@ func reachOf(c *kit.Invocation, calID, eventID, occurrence string) (*reach, erro
 			return nil, err
 		}
 		one := 1
-		return &reach{title: ev.Title, allDay: ev.AllDay, rows: []calsvc.Event{ev.Event}, total: &one}, nil
+		return &reach{title: ev.Title, allDay: ev.AllDay, rows: []calsvc.Event{ev.Event}, total: &one, changes: ev.Future}, nil
 	}
 	got, err := c.App.Calendar.Series(c.Ctx, calID, eventID, previewSample)
 	if err != nil {
 		return nil, err
 	}
-	r := &reach{rows: got.Rows, total: got.Total}
+	r := &reach{rows: got.Rows, total: got.Total, changes: got.Changes}
 	if len(got.Rows) > 0 {
 		first := got.Rows[0]
 		r.title, r.allDay, r.series = first.Title, first.AllDay, first.RRule != ""
@@ -577,12 +600,16 @@ func (r *reach) at() (ical.DateTime, bool) {
 	return ical.Timed(first.Start, first.Zone), true
 }
 
-func (r *reach) moved(p calsvc.EventPatch) string {
+func (r *reach) moved(p calsvc.EventPatch) (string, error) {
 	at, ok := r.at()
 	if !p.TouchesTimes() || !ok {
-		return ""
+		return "", nil
 	}
-	return "now " + timeLabel(p.Lands(at))
+	landed, err := p.Lands(at)
+	if err != nil {
+		return "", err
+	}
+	return "now " + timeLabel(landed), nil
 }
 
 func (r *reach) preview() func(*ui.UI) error {
@@ -611,6 +638,13 @@ func clauses(parts ...string) string {
 
 func (d *details) check(needsStart bool) kit.Step {
 	return func(c *kit.Invocation) error {
+		if d.rrule != "" {
+			rule, err := ical.ParseRule(d.rrule)
+			if err != nil {
+				return kit.Fail("--rrule: %v", err)
+			}
+			d.rrule = rule
+		}
 		if d.end != "" && d.duration != "" {
 			return kit.Fail("--end and --duration both say when it ends.").
 				Hint("pass one of them.")

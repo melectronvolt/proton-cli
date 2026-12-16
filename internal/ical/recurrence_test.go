@@ -2,6 +2,7 @@ package ical
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -456,6 +457,15 @@ func TestAWalkThatRunsOutOfRoomSaysSo(t *testing.T) {
 	v := weekly(t, "FREQ=MINUTELY", 12)
 	if err := v.Walk(func(Occurrence) bool { return true }); !errors.Is(err, ErrTooManyOccurrences) {
 		t.Errorf("Walk err = %v, want ErrTooManyOccurrences", err)
+	}
+}
+
+func TestWalkAllowsExactlyTheLimit(t *testing.T) {
+	v := weekly(t, RuleWith("FREQ=MINUTELY", "COUNT", strconv.Itoa(maxExpansion)), 12)
+	count := 0
+	err := v.Walk(func(Occurrence) bool { count++; return true })
+	if err != nil || count != maxExpansion {
+		t.Fatalf("got %d occurrences: %v", count, err)
 	}
 }
 

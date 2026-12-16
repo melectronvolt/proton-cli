@@ -38,3 +38,13 @@ func TestRuleCountIgnoresANonNumericValue(t *testing.T) {
 		t.Errorf("ruleCount = %d", n)
 	}
 }
+
+func TestInputRuleIsStoredWithoutASecondPrefix(t *testing.T) {
+	rule, err := ParseRule("rrule:freq=weekly;byday=mo,tu;count=5")
+	if err != nil || rule != "FREQ=WEEKLY;BYDAY=MO,TU;COUNT=5" {
+		t.Fatalf("got %q, %v", rule, err)
+	}
+	if ruleCount("FREQ=DAILY;COUNT=18446744073709551618") != 0 {
+		t.Fatal("count overflow")
+	}
+}

@@ -123,7 +123,7 @@ func TestAMovedEventSaysWhenAndWhere(t *testing.T) {
 			calsvc.EventPatch{Start: &moment, AllDay: &timed},
 			"now 2026-04-16 10:00 Europe/Vienna"},
 	} {
-		if got := tc.in.moved(tc.patch); got != tc.want {
+		if got, err := tc.in.moved(tc.patch); err != nil || got != tc.want {
 			t.Errorf("%s: moved = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -139,6 +139,14 @@ func TestOnlyALengthNobodyStatedIsSaidOutLoud(t *testing.T) {
 }
 
 func count(n int) *int { return &n }
+
+func TestRuleIsJudgedBeforeWriting(t *testing.T) {
+	for _, rule := range []string{"FREQ=WEEKLY;COUNT=0", "FREQ=DAILY;INTERVAL=-2", "FREQ=WEEKLY;COUNT=2;UNTIL=20270114", "FREQ=DAILY;COUNT=3;COUNT=4", "FREQ=WEEKLY;BYDAY=XX", "FREQ=YEARLY;BYMONTH=13", "FREQ=DAILY\nDTSTART:20270101"} {
+		assertCheck(t, false, rule, []string{"--rrule", rule}, "--rrule")
+	}
+	assertCheck(t, false, "clear recurrence", []string{"--rrule", ""}, "")
+	assertCheck(t, false, "finite recurrence", []string{"--rrule", "FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4"}, "")
+}
 
 func TestATimeOfDayIsJudgedBeforeAnythingIsAskedOfProton(t *testing.T) {
 	for _, tc := range []struct {

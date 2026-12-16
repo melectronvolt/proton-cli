@@ -1,6 +1,43 @@
 package ical
 
-import "strings"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/teambition/rrule-go"
+)
+
+// ParseRule vérifie uniquement les nouvelles règles saisies au clavier.
+// Les dates de début et les exceptions se règlent en dehors de la règle.
+func ParseRule(text string) (string, error) {
+	if strings.ContainsAny(text, "\r\n") {
+		return "", fmt.Errorf("write one recurrence rule on a single line")
+	}
+	rule := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(text)), "RRULE:")
+	seen := map[string]bool{}
+	for _, part := range ruleParts(rule) {
+		if seen[part.key] {
+			return "", fmt.Errorf("repeated %s", part.key)
+		}
+		seen[part.key] = true
+		switch part.key {
+		case "DTSTART":
+			return "", fmt.Errorf("set the start separately")
+		case "COUNT", "INTERVAL":
+			if n, err := strconv.ParseUint(part.value, 10, 31); err != nil || n < 1 {
+				return "", fmt.Errorf("%s must be a positive integer", part.key)
+			}
+		}
+	}
+	if seen["COUNT"] && seen["UNTIL"] {
+		return "", fmt.Errorf("choose either COUNT or UNTIL")
+	}
+	if _, err := rrule.StrToRRule(rule); err != nil {
+		return "", err
+	}
+	return rule, nil
+}
 
 // A recurrence rule is edited in place, as text.
 //
@@ -77,12 +114,9 @@ func RuleWithout(rule string, keys ...string) string {
 // ruleCount is the rule's COUNT, or 0 when it does not end after a fixed number
 // of occurrences.
 func ruleCount(rule string) int {
-	n := 0
-	for _, c := range RuleValue(rule, "COUNT") {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
+	n, err := strconv.ParseUint(RuleValue(rule, "COUNT"), 10, 31)
+	if err != nil {
+		return 0
 	}
-	return n
+	return int(n)
 }

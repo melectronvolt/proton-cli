@@ -3,6 +3,7 @@ package calendar
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/roman-16/proton-cli/internal/errs"
@@ -30,36 +31,33 @@ func (p EventPatch) TouchesTimes() bool {
 
 func (p EventPatch) breaks() bool { return p.TouchesTimes() || p.RRule != nil }
 
-func (p EventPatch) Lands(start ical.DateTime) ical.DateTime {
-	allDay := start.AllDay
-	if p.Start != nil {
-		allDay = allDay && p.Start.AllDay
-	}
+func (p EventPatch) Lands(start ical.DateTime) (ical.DateTime, error) {
+	allDay := start.AllDay && (p.Start == nil || p.Start.AllDay)
 	if p.AllDay != nil {
 		allDay = *p.AllDay
 	}
 	switch {
 	case p.Start == nil && !allDay:
-		return start
+		return start, nil
 	case p.Start == nil:
-		return ical.Day(start.Wall())
+		return ical.Day(start.Wall()), nil
 	case allDay:
-		return ical.Day(p.Start.Wall())
+		return ical.Day(p.Start.Wall()), nil
 	case p.Start.AllDay:
-		return onDay(start, *p.Start)
+		// Changer seulement le jour conserve l'heure locale. Vérifier
+		// qu'elle existe une seule fois après le changement d'heure.
+		text := p.Start.Time.Format(time.DateOnly) + start.Wall().Format("T15:04:05")
+		moved, err := ical.ParseTime(text, start.Location())
+		if err != nil {
+			return ical.DateTime{}, errs.Problemf("%v", err)
+		}
+		return moved.Anchored(start.TZID), nil
 	default:
-		return *p.Start
+		return *p.Start, nil
 	}
 }
 
-func onDay(current, day ical.DateTime) ical.DateTime {
-	wall := current.Wall()
-	y, m, d := day.Time.Date()
-	moved := time.Date(y, m, d, wall.Hour(), wall.Minute(), wall.Second(), 0, current.Location())
-	return ical.Timed(moved, current.TZID)
-}
-
-func (p EventPatch) apply(v ical.VEvent) ical.VEvent {
+func (p EventPatch) apply(v ical.VEvent) (ical.VEvent, error) {
 	if p.Title != nil {
 		v.Summary = *p.Title
 	}
@@ -76,14 +74,18 @@ func (p EventPatch) apply(v ical.VEvent) ical.VEvent {
 		v.RRule = *p.RRule
 	}
 	if !p.TouchesTimes() {
-		return v
+		return v, nil
 	}
 	start, end := v.Span()
+	moved, err := p.Lands(start)
+	if err != nil {
+		return v, err
+	}
 	dur := end.Time.Sub(start.Time)
 	if p.Duration != nil {
 		dur = *p.Duration
 	}
-	return withTimes(v, p.Lands(start), dur)
+	return withTimes(v, moved, dur), nil
 }
 
 func withTimes(v ical.VEvent, start ical.DateTime, dur time.Duration) ical.VEvent {
@@ -157,7 +159,10 @@ func (s *Service) loadSeries(ctx context.Context, ck *calKeys, calendarID string
 			continue
 		}
 		e := s.decrypt(ctx, ck, raw)
-		if e.readErr != nil || !e.model.IsOverride() {
+		if e.readErr != nil {
+			return series{}, fmt.Errorf("read a series exception before changing it: %w", e.readErr)
+		}
+		if !e.model.IsOverride() {
 			continue
 		}
 		out.overrides = append(out.overrides, e)
@@ -224,6 +229,143 @@ func (t occurrenceTarget) currentVEvent() ical.VEvent {
 	return v
 }
 
+// Une séance déplacée garde sa date d'origine comme identifiant. La prendre
+// pour modèle décalerait par erreur toutes les séances après la coupure.
+func (t occurrenceTarget) future() ical.VEvent {
+	t.override = nil
+	return t.currentVEvent().AsFutureSeries(t.chain.master.model, t.at, t.instance.Number)
+}
+
+// Exceptions ne retient que le modèle et les dates nécessaires à l'aperçu.
+type Exceptions struct {
+	base  ical.VEvent
+	dates []ical.DateTime
+}
+
+func (c series) changes(base ical.VEvent, from *ical.DateTime) Exceptions {
+	dates := slices.Clone(base.ExDates)
+	for _, o := range c.overrides {
+		if at := *o.model.RecurrenceID; from == nil || !at.Time.Before(from.Time) {
+			dates = append(dates, at)
+		}
+	}
+	return Exceptions{base: base, dates: dates}
+}
+
+// Même calcul pour l'aperçu et l'écriture. Parcourir la nouvelle règle
+// une seule fois, jusqu'à la dernière exception au plus tard.
+func (x Exceptions) lost(next ical.VEvent) (map[int64]ical.DateTime, error) {
+	missing := make(map[int64]ical.DateTime, len(x.dates))
+	var last time.Time
+	for _, at := range x.dates {
+		missing[at.Time.Unix()] = at
+		if at.Time.After(last) {
+			last = at.Time
+		}
+	}
+	if next.Recurring() && len(missing) > 0 {
+		next.ExDates = nil
+		if err := next.Walk(func(occ ical.Occurrence) bool {
+			key := occ.Start.Time.Unix()
+			if missing[key].AllDay == occ.Start.AllDay {
+				delete(missing, key)
+			}
+			return len(missing) > 0 && occ.Start.Time.Before(last)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
+}
+
+// Removed donne les dates d'origine qui n'existeraient plus après l'édition.
+func (x Exceptions) Removed(p EventPatch) ([]string, error) {
+	next, err := p.apply(x.base)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := x.lost(next)
+	if err != nil {
+		return nil, err
+	}
+	var dates []string
+	for _, at := range missing {
+		dates = append(dates, at.String())
+	}
+	slices.Sort(dates)
+	return dates, nil
+}
+
+func (s *Service) exceptions(ctx context.Context, ck *calKeys, c series, updated *ical.VEvent, from *ical.DateTime, p EventPatch) ([]syncOp, error) {
+	missing, err := c.changes(*updated, from).lost(*updated)
+	if err != nil {
+		return nil, err
+	}
+	removed := func(at ical.DateTime) bool { _, ok := missing[at.Time.Unix()]; return ok }
+	updated.ExDates = slices.DeleteFunc(slices.Clone(updated.ExDates), removed)
+	var ops []syncOp
+	for _, o := range c.overrides {
+		at := *o.model.RecurrenceID
+		if from != nil && at.Time.Before(from.Time) {
+			continue
+		}
+		if removed(at) {
+			ops = append(ops, deleteOp(o.raw.ID))
+			continue
+		}
+		v, changed := o.model, false
+		if from != nil && at.Equal(*from) {
+			v, err = p.apply(v)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if p.Meet != nil {
+			v, changed = carryCall(v, *updated)
+		}
+		if from != nil {
+			v, changed = v.AsOverride(*updated, at), true
+		}
+		if !changed && v.Sequence >= updated.Sequence {
+			continue
+		}
+		v.Sequence = max(v.Sequence, updated.Sequence)
+		body := o.rewrite(v)
+		if from != nil {
+			if err := s.relinkGuests(ctx, &body); err != nil {
+				return nil, err
+			}
+		}
+		op, err := ck.updateOp(o.raw.ID, body)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, op)
+	}
+	return ops, nil
+}
+
+// Le jeton d'un invité dépend de l'UID de la série. Conserver la réponse
+// sous le nouveau jeton, dans la fiche chiffrée et dans la liste du serveur.
+func (s *Service) relinkGuests(ctx context.Context, body *eventBody) error {
+	guests := slices.Clone(body.model.Attendees)
+	if len(guests) < len(body.attendeeList) {
+		return errs.Problemf("Cannot transfer an exception without all its guests.")
+	}
+	canonical, err := s.canonicalEmails(ctx, emailsOf(body.model))
+	if err != nil {
+		return err
+	}
+	body.attendeeList = nil
+	for i, a := range guests {
+		token := attendeeToken(body.model.UID, canonical[a.Email])
+		guests[i].Token = token
+		body.attendeeList = append(body.attendeeList, map[string]any{"Token": token, "Status": answerOfPartstat(a.PartStat).code})
+	}
+	body.model.Attendees = guests
+	return nil
+}
+
 func (s *Service) EventUpdate(ctx context.Context, calendarID, eventID string, p EventPatch) (*EventResult, error) {
 	ck, err := s.unlockCalendar(ctx, calendarID)
 	if err != nil {
@@ -236,7 +378,7 @@ func (s *Service) EventUpdate(ctx context.Context, calendarID, eventID string, p
 	if old.readErr != nil {
 		return nil, fmt.Errorf("read the event before updating it: %w", old.readErr)
 	}
-	updated, made, unchanged, err := s.withMeet(ctx, ck, p, p.apply(old.model), old.raw.IsOrganizer)
+	updated, made, unchanged, err := s.applyPatch(ctx, ck, p, old.model, old.raw.IsOrganizer)
 	if err != nil {
 		return nil, err
 	}
@@ -247,30 +389,22 @@ func (s *Service) EventUpdate(ctx context.Context, calendarID, eventID string, p
 		}
 	}()
 
+	updated.Sequence = ical.NextSequence(old.model, updated)
 	var ops []syncOp
-	if old.model.Recurring() && (p.breaks() || (p.Meet != nil && !unchanged)) {
+	changeCall := p.Meet != nil && !unchanged
+	if old.model.Recurring() && (p.breaks() || changeCall) {
 		chain, err := s.loadSeries(ctx, ck, calendarID, old)
 		if err != nil {
 			return nil, err
 		}
-		if p.breaks() {
-			updated.ExDates = nil
-			for _, id := range chain.allOverrideIDs() {
-				ops = append(ops, deleteOp(id))
-			}
-		} else {
-			for _, o := range chain.overrides {
-				if carried, changed := carryCall(o.model, updated); changed {
-					op, err := ck.updateOp(o.raw.ID, o.rewrite(carried))
-					if err != nil {
-						return nil, err
-					}
-					ops = append(ops, op)
-				}
-			}
+		if !changeCall {
+			p.Meet = nil
+		}
+		ops, err = s.exceptions(ctx, ck, chain, &updated, nil, p)
+		if err != nil {
+			return nil, err
 		}
 	}
-	updated.Sequence = ical.NextSequence(old.model, updated)
 
 	notifs, err := p.reminders(old.raw)
 	if err != nil {
@@ -315,7 +449,7 @@ func (s *Service) OccurrenceUpdate(ctx context.Context, calendarID, eventID, occ
 	}
 
 	current := target.currentVEvent()
-	updated, made, unchanged, err := s.withMeet(ctx, ck, p, p.apply(current), master.raw.IsOrganizer)
+	updated, made, unchanged, err := s.applyPatch(ctx, ck, p, current, master.raw.IsOrganizer)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +494,7 @@ func (s *Service) OccurrenceUpdate(ctx context.Context, calendarID, eventID, occ
 		if err != nil {
 			return nil, err
 		}
-		if external, err = s.attachAttendees(ctx, &body, emailsOf(updated)); err != nil {
+		if external, err = s.attachAttendees(ctx, &body, nil); err != nil {
 			return nil, err
 		}
 		op, _, err := ck.createOp(body)
@@ -375,7 +509,7 @@ func (s *Service) OccurrenceUpdate(ctx context.Context, calendarID, eventID, occ
 	}
 	saved = true
 	res := &EventResult{ID: eventID, Call: gaveCall(updated, made), MeetUnchanged: unchanged}
-	if res.Mail, err = s.changeMail(ctx, updated, current, p, external); err != nil {
+	if res.Mail, err = s.changeMail(ctx, body.model, current, p, external); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -402,7 +536,8 @@ func (s *Service) SeriesSplit(ctx context.Context, calendarID, eventID, occurren
 	truncated.Sequence = master.model.Sequence + 1
 
 	current := target.currentVEvent()
-	remainder, made, unchanged, err := s.withMeet(ctx, ck, p, p.apply(current), master.raw.IsOrganizer)
+	future := target.future()
+	remainder, made, unchanged, err := s.applyPatch(ctx, ck, p, future, master.raw.IsOrganizer)
 	if err != nil {
 		return nil, err
 	}
@@ -412,13 +547,15 @@ func (s *Service) SeriesSplit(ctx context.Context, calendarID, eventID, occurren
 			s.giveBack(ctx, made)
 		}
 	}()
-	remainder.RRule = master.model.RRule
-	if p.RRule != nil {
-		remainder.RRule = *p.RRule
-	}
-	remainder = remainder.AsFutureSeries(master.model, target.at, target.instance.Number)
 
 	notifs, err := p.reminders(master.raw)
+	if err != nil {
+		return nil, err
+	}
+	if unchanged {
+		p.Meet = nil
+	}
+	exceptions, err := s.exceptions(ctx, ck, target.chain, &remainder, &target.at, p)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +569,7 @@ func (s *Service) SeriesSplit(ctx context.Context, calendarID, eventID, occurren
 		color:         p.color(master.raw),
 		isOrganizer:   master.raw.IsOrganizer,
 	}
-	external, err := s.attachAttendees(ctx, &tailBody, emailsOf(remainder))
+	external, err := s.attachAttendees(ctx, &tailBody, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -441,24 +578,17 @@ func (s *Service) SeriesSplit(ctx context.Context, calendarID, eventID, occurren
 		return nil, err
 	}
 
-	ops := make([]syncOp, 0, len(target.chain.overrides)+2)
-	for _, id := range target.chain.idsFrom(target.at) {
-		ops = append(ops, deleteOp(id))
-	}
-	ops = append(ops, head, tail)
-
+	ops := append([]syncOp{head, tail}, exceptions...)
 	created, err := s.sync(ctx, calendarID, ck.memberID, ops)
 	if err != nil {
 		return nil, err
 	}
 	saved = true
 	res := &EventResult{ID: eventID, Call: gaveCall(remainder, made), MeetUnchanged: unchanged}
-	if res.Mail, err = s.changeMail(ctx, remainder, current, p, external); err != nil {
+	if res.Mail, err = s.changeMail(ctx, tailBody.model, current, p, external); err != nil {
 		return nil, err
 	}
-	if len(created) > 0 {
-		res.ID = created[len(created)-1]
-	}
+	res.ID = created[1]
 	return res, nil
 }
 
@@ -467,8 +597,12 @@ func (s *Service) EventDelete(ctx context.Context, calendarID, eventID string) e
 	if err != nil {
 		return err
 	}
+	e, err := s.readMaster(ctx, ck, calendarID, eventID)
+	if err != nil {
+		return err
+	}
 	ops := []syncOp{deleteOp(eventID)}
-	if e, err := s.storedEvent(ctx, ck, calendarID, eventID); err == nil && e.readErr == nil && e.model.Recurring() {
+	if e.model.Recurring() {
 		chain, err := s.loadSeries(ctx, ck, calendarID, e)
 		if err != nil {
 			return err

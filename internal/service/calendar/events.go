@@ -410,17 +410,21 @@ func (s *Service) rawEventsOfType(ctx context.Context, calendarID string, from, 
 }
 
 func expand(events []stored, w ical.Window) []Event {
-	masters := map[string]stored{}
-	overrides := map[string][]stored{}
+	// La même invitation peut exister dans plusieurs agendas. Chaque copie
+	// possède ses propres exceptions et doit conserver sa référence.
+	type seriesKey struct{ calendar, uid string }
+	masters := map[seriesKey]stored{}
+	overrides := map[seriesKey][]stored{}
 	var plain []stored
 	for _, e := range events {
+		key := seriesKey{e.raw.CalendarID, e.raw.UID}
 		switch {
 		case e.readErr != nil:
 			plain = append(plain, e)
 		case e.model.IsOverride():
-			overrides[e.raw.UID] = append(overrides[e.raw.UID], e)
+			overrides[key] = append(overrides[key], e)
 		case e.model.Recurring():
-			masters[e.raw.UID] = e
+			masters[key] = e
 		default:
 			plain = append(plain, e)
 		}
@@ -433,9 +437,9 @@ func expand(events []stored, w ical.Window) []Event {
 		}
 	}
 
-	for uid, master := range masters {
-		replaced := make([]ical.DateTime, 0, len(overrides[uid]))
-		for _, o := range overrides[uid] {
+	for key, master := range masters {
+		replaced := make([]ical.DateTime, 0, len(overrides[key]))
+		for _, o := range overrides[key] {
 			replaced = append(replaced, *o.model.RecurrenceID)
 		}
 		occurrences, err := master.model.Occurrences(w)
@@ -451,8 +455,8 @@ func expand(events []stored, w ical.Window) []Event {
 		}
 	}
 
-	for uid, list := range overrides {
-		master, hasMaster := masters[uid]
+	for key, list := range overrides {
+		master, hasMaster := masters[key]
 		for _, o := range list {
 			if !w.Covers(o.when()) {
 				continue
@@ -540,6 +544,7 @@ func Reference(calendarID, eventID, occurrence string) string {
 type EventDetail struct {
 	Event
 	VideoCall *VideoCall `json:"video_call,omitempty"`
+	Future    Exceptions `json:"-" yaml:"-"`
 }
 
 type VideoCall struct {
@@ -602,12 +607,13 @@ func (s *Service) EventGet(ctx context.Context, calendarID, eventID, occurrence 
 	if err != nil {
 		return nil, err
 	}
-	return &EventDetail{Event: occ.row(), VideoCall: videoCall(occ.currentVEvent())}, nil
+	return &EventDetail{Event: occ.row(), VideoCall: videoCall(occ.currentVEvent()), Future: occ.chain.changes(occ.future(), &occ.at)}, nil
 }
 
 type Reach struct {
-	Rows  []Event
-	Total *int
+	Changes Exceptions
+	Rows    []Event
+	Total   *int
 }
 
 func (s *Service) Series(ctx context.Context, calendarID, eventID string, sample int) (*Reach, error) {
@@ -649,7 +655,7 @@ func (s *Service) Series(ctx context.Context, calendarID, eventID string, sample
 	}); err != nil {
 		return nil, err
 	}
-	return &Reach{Rows: out, Total: total}, nil
+	return &Reach{Rows: out, Total: total, Changes: chain.changes(master.model, nil)}, nil
 }
 
 func (s *Service) rawEvent(ctx context.Context, calendarID, eventID string) (rawEvent, error) {
@@ -772,6 +778,12 @@ func (s *Service) EventCreate(ctx context.Context, calendarID string, in EventIn
 }
 
 func (s *Service) attachAttendees(ctx context.Context, body *eventBody, emails []string) (external []string, err error) {
+	// Une occurrence reprend les invités de la série, avec leur rôle.
+	if emails == nil {
+		for _, guest := range body.model.Attendees {
+			emails = append(emails, guest.Email+":"+RoleWord(guest.Role))
+		}
+	}
 	if len(emails) == 0 {
 		return nil, nil
 	}

@@ -7,6 +7,15 @@ import (
 	"github.com/roman-16/proton-cli/internal/ical"
 )
 
+func mustApply(t *testing.T, p EventPatch, v ical.VEvent) ical.VEvent {
+	t.Helper()
+	result, err := p.apply(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
 func atVienna(t *testing.T, month, day, hour int) time.Time {
 	t.Helper()
 	loc, err := time.LoadLocation("Europe/Vienna")
@@ -232,7 +241,7 @@ func TestPatchLeavesUnmentionedFieldsAlone(t *testing.T) {
 		},
 	}
 	title := "Renamed"
-	out := EventPatch{Title: &title}.apply(v)
+	out := mustApply(t, EventPatch{Title: &title}, v)
 
 	if out.Summary != "Renamed" {
 		t.Errorf("title = %q", out.Summary)
@@ -254,7 +263,7 @@ func TestPatchLeavesUnmentionedFieldsAlone(t *testing.T) {
 func TestPatchKeepsTheLengthWhenOnlyTheStartMoves(t *testing.T) {
 	v := timedEvent(t, 30*time.Minute)
 	moved := ical.Timed(atVienna(t, 4, 6, 12), "Europe/Vienna")
-	out := EventPatch{Start: &moved}.apply(v)
+	out := mustApply(t, EventPatch{Start: &moved}, v)
 	if out.Duration() != 30*time.Minute {
 		t.Errorf("duration = %v, want the length it had", out.Duration())
 	}
@@ -266,7 +275,7 @@ func TestPatchKeepsTheLengthWhenOnlyTheStartMoves(t *testing.T) {
 func TestPatchTurningAnEventAllDayGivesItAWholeDay(t *testing.T) {
 	v := timedEvent(t, 30*time.Minute)
 	yes := true
-	out := EventPatch{AllDay: &yes}.apply(v)
+	out := mustApply(t, EventPatch{AllDay: &yes}, v)
 	if !out.Start.AllDay || !out.End.AllDay {
 		t.Fatalf("out = %+v", out)
 	}
@@ -282,7 +291,7 @@ func TestPatchGivingAnAllDayEventATimeOfDayMakesItATimedOne(t *testing.T) {
 	v := allDayEvent(t, 4, 6, 1)
 	start := ical.Timed(atVienna(t, 4, 6, 13), "Europe/Vienna")
 	hour := time.Hour
-	out := EventPatch{Start: &start, Duration: &hour}.apply(v)
+	out := mustApply(t, EventPatch{Start: &start, Duration: &hour}, v)
 	if out.Start.AllDay || out.End.AllDay {
 		t.Fatalf("the event is still all-day: %+v", out)
 	}
@@ -299,7 +308,7 @@ func TestPatchGivingAnAllDayEventATimeOfDayMakesItATimedOne(t *testing.T) {
 func TestPatchMovingByADayLeavesTheKindAndTheClockAlone(t *testing.T) {
 	day := ical.Day(atVienna(t, 4, 20, 0))
 
-	timed := EventPatch{Start: &day}.apply(timedEvent(t, 30*time.Minute))
+	timed := mustApply(t, EventPatch{Start: &day}, timedEvent(t, 30*time.Minute))
 	if timed.Start.AllDay {
 		t.Fatalf("a bare day made a meeting all-day: %+v", timed)
 	}
@@ -310,7 +319,7 @@ func TestPatchMovingByADayLeavesTheKindAndTheClockAlone(t *testing.T) {
 		t.Errorf("a move changed the zone or the length: %+v", timed)
 	}
 
-	whole := EventPatch{Start: &day}.apply(allDayEvent(t, 4, 6, 3))
+	whole := mustApply(t, EventPatch{Start: &day}, allDayEvent(t, 4, 6, 3))
 	if !whole.Start.AllDay {
 		t.Fatalf("a bare day gave a whole-day event a time of day: %+v", whole)
 	}
@@ -330,11 +339,11 @@ func TestPatchAnchorsToTheZoneTheNewTimeWasWrittenIn(t *testing.T) {
 	v := timedEvent(t, 30*time.Minute)
 
 	elsewhere := ical.Timed(time.Date(2026, 4, 20, 13, 0, 0, 0, amsterdam), "Europe/Amsterdam")
-	if out := (EventPatch{Start: &elsewhere}).apply(v); out.Start.TZID != "Europe/Amsterdam" {
+	if out := mustApply(t, EventPatch{Start: &elsewhere}, v); out.Start.TZID != "Europe/Amsterdam" {
 		t.Errorf("a time written elsewhere left the event on %q", out.Start.TZID)
 	}
 	day := ical.Day(time.Date(2026, 4, 20, 0, 0, 0, 0, amsterdam))
-	if out := (EventPatch{Start: &day}).apply(v); out.Start.TZID != "Europe/Vienna" {
+	if out := mustApply(t, EventPatch{Start: &day}, v); out.Start.TZID != "Europe/Vienna" {
 		t.Errorf("a day moved the event to %q, want the zone it was written against", out.Start.TZID)
 	}
 }
@@ -343,7 +352,7 @@ func TestPatchAnchorsToTheZoneTheNewTimeWasWrittenIn(t *testing.T) {
 // length is measured in whole days from there.
 func TestPatchGivingAnAllDayEventMoreDaysEndsItAfterTheLastOne(t *testing.T) {
 	threeDays := 3 * 24 * time.Hour
-	out := EventPatch{Duration: &threeDays}.apply(allDayEvent(t, 4, 20, 1))
+	out := mustApply(t, EventPatch{Duration: &threeDays}, allDayEvent(t, 4, 20, 1))
 	if out.Start.String() != "2026-04-20" || out.End.String() != "2026-04-23" {
 		t.Errorf("a three-day event runs %s to %s", out.Start, out.End)
 	}
@@ -461,5 +470,202 @@ func TestSeriesFindsAnOverrideAndTheOnesFromAnInstantOn(t *testing.T) {
 	}
 	if len(chain.allOverrideIDs()) != 2 {
 		t.Errorf("allOverrideIDs = %v", chain.allOverrideIDs())
+	}
+}
+
+// Deux agendas peuvent contenir la même invitation (même UID iCalendar).
+// Leur stockage et leurs exceptions restent indépendants.
+func TestSearchKeepsBothCalendars(t *testing.T) {
+	a := seriesStored(t, "FREQ=WEEKLY;COUNT=2")
+	b := a
+	b.raw.CalendarID, b.raw.ID = "cal2", "other"
+	o := overrideStored(t, a.model.Start.Time, "Edited")
+	events := expand([]stored{a, b, o}, daysAtVienna(t, 4, 6, 4, 15))
+	if len(events) != 4 {
+		t.Fatalf("got %d rows for two separate calendars", len(events))
+	}
+	for _, event := range events {
+		if event.Title == "Edited" && event.EventID != a.raw.ID {
+			t.Error("edit attached to a different calendar")
+		}
+	}
+}
+
+// Ces essais chiffrent puis relisent les opérations envoyées au serveur simulé.
+func TestSeriesDurationKeepsExceptions(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=6").model
+	skipped := v.Start.At(atVienna(t, 4, 13, 9))
+	v, _ = v.ExcludeOccurrence(skipped)
+	d.stored = storedAs(t, ck, v)
+	edited := overrideStored(t, atVienna(t, 4, 20, 9), "Edited")
+	d.others = []rawEvent{storedAs(t, ck, edited.model)}
+	d.others[0].ID = "edited"
+	duration := 90 * time.Minute
+	patch := EventPatch{Start: &v.Start, Duration: &duration, RRule: &v.RRule}
+	if _, err := s.EventUpdate(t.Context(), "cal1", "ev1", patch); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range d.synced {
+		if op["Event"] == nil {
+			t.Fatal("duration change deleted an override")
+		}
+	}
+	after := written(t, s, ck, d.stored, d.synced[len(d.synced)-1])
+	if len(after.ExDates) != 1 || !after.ExDates[0].Equal(skipped) || after.End.Time.Sub(after.Start.Time) != duration {
+		t.Fatalf("lost duration or cancellation: %v, %v", after.End, after.ExDates)
+	}
+}
+
+func TestSplitStartsANewCountAndKeepsCancellations(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=8").model
+	early, late := v.Start.At(atVienna(t, 4, 13, 9)), v.Start.At(atVienna(t, 5, 4, 9))
+	v.ExDates = []ical.DateTime{early, late}
+	d.stored = storedAs(t, ck, v)
+	rule := "FREQ=WEEKLY;COUNT=3"
+	if _, err := s.SeriesSplit(t.Context(), "cal1", "ev1", "2026-04-27T09:00", EventPatch{RRule: &rule}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.synced) != 2 {
+		t.Fatalf("got %d changes", len(d.synced))
+	}
+	head, tail := written(t, s, ck, d.stored, d.synced[0]), written(t, s, ck, d.stored, d.synced[1])
+	if tail.RRule != rule {
+		t.Errorf("new rule %q, want %q", tail.RRule, rule)
+	}
+	if len(head.ExDates) != 1 || !head.ExDates[0].Equal(early) || len(tail.ExDates) != 1 || !tail.ExDates[0].Equal(late) {
+		t.Errorf("cancellations split incorrectly: %v / %v", head.ExDates, tail.ExDates)
+	}
+}
+
+func TestSplitKeepsARescheduledMeeting(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=8").model
+	d.stored = storedAs(t, ck, v)
+	edited := overrideStored(t, atVienna(t, 5, 4, 9), "Edited")
+	const guest = "guest@example.org"
+	edited.model.Attendees = []ical.Attendee{{Email: guest, Token: "old", Role: roleOptional}}
+	s.canonical = map[string]canonicalAddr{guest: guest}
+	d.others = []rawEvent{storedAs(t, ck, edited.model)}
+	d.others[0].ID = "edited"
+	d.others[0].AttendeesInfo.Attendees = []rawAttendee{{Token: "old", Status: 3}}
+	room := "Lab"
+	if _, err := s.SeriesSplit(t.Context(), "cal1", "ev1", "2026-04-27T09:00", EventPatch{Location: &room}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.synced) != 3 {
+		t.Fatalf("got %d changes", len(d.synced))
+	}
+	after := d.synced[2]
+	if after["Event"] == nil || after["ID"] != "edited" {
+		t.Fatal("future override not retained")
+	}
+	tail := written(t, s, ck, d.stored, d.synced[1])
+	changed := written(t, s, ck, d.others[0], after)
+	want := attendeeToken(tail.UID, guest)
+	clear := after["Event"].(map[string]any)["Attendees"].([]map[string]any)
+	if len(changed.Attendees) != 1 || changed.Attendees[0].Token != want || changed.Attendees[0].Role != roleOptional ||
+		len(clear) != 1 || clear[0]["Token"] != want || clear[0]["Status"] != 3 {
+		t.Error("guest token, role or attendance lost when changing series")
+	}
+	if changed.UID != tail.UID || changed.UID == v.UID || changed.RecurrenceID == nil ||
+		!changed.RecurrenceID.Equal(*edited.model.RecurrenceID) || !changed.Start.Equal(edited.model.Start) || changed.Summary != "Edited" {
+		t.Fatalf("wrong series or moved date: %s %s %s", changed.UID, changed.Start, changed.Summary)
+	}
+}
+
+func TestDeleteStopsIfTheEventCannotBeRead(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, _ := meetService(t, d, &fakeMeetings{})
+	if err := s.EventDelete(t.Context(), "cal1", "unknown"); err == nil || len(d.synced) > 0 {
+		t.Fatalf("unread event: %v, sent %d operations", err, len(d.synced))
+	}
+}
+
+func TestNewOccurrenceKeepsOptionalGuests(t *testing.T) {
+	s := New(&attendeeDoer{}, testKeys(nil))
+	b := eventBody{model: ical.VEvent{UID: "uid", Attendees: []ical.Attendee{{Email: "guest@example.org", Role: roleOptional}}}}
+	if _, err := s.attachAttendees(t.Context(), &b, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.model.Attendees) != 1 || b.model.Attendees[0].Role != roleOptional {
+		t.Error("optional guest became required")
+	}
+}
+
+func TestPreviewNamesOnlyExceptionsThatWillBeRemoved(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=8").model
+	v, _ = v.ExcludeOccurrence(v.Start.At(atVienna(t, 4, 13, 9)))
+	d.stored = storedAs(t, ck, v)
+	for i, day := range []int{20, 27} {
+		edit := overrideStored(t, atVienna(t, 4, day, 9), "Edited")
+		raw := storedAs(t, ck, edit.model)
+		raw.ID = []string{"kept", "removed"}[i]
+		d.others = append(d.others, raw)
+	}
+	scope, err := s.Series(t.Context(), "cal1", "ev1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := "FREQ=WEEKLY;COUNT=3"
+	p := EventPatch{RRule: &rule}
+	lost, err := scope.Changes.Removed(p)
+	if err != nil || len(lost) != 1 || lost[0] != "2026-04-27T09:00" || len(d.synced) != 0 {
+		t.Fatalf("preview = %v, %v", lost, err)
+	}
+	if _, err := s.EventUpdate(t.Context(), "cal1", "ev1", p); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.synced) != 2 || d.synced[0]["ID"] != "removed" || d.synced[0]["Event"] != nil {
+		t.Fatal("actions differ from preview")
+	}
+}
+
+func TestSplitAtAnEditedOccurrenceKeepsTheUsualTime(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=8").model
+	d.stored = storedAs(t, ck, v)
+	edit := overrideStored(t, atVienna(t, 4, 20, 9), "Edited")
+	d.others = []rawEvent{storedAs(t, ck, edit.model)}
+	d.others[0].ID = "edited"
+	room := "Lab"
+	if _, err := s.SeriesSplit(t.Context(), "cal1", "ev1", "2026-04-20T09:00", EventPatch{Location: &room}); err != nil {
+		t.Fatal(err)
+	}
+	tail := written(t, s, ck, d.stored, d.synced[1])
+	one := written(t, s, ck, d.others[0], d.synced[2])
+	if !tail.Start.Equal(*edit.model.RecurrenceID) || tail.Summary != v.Summary || tail.RRule != "FREQ=WEEKLY;COUNT=6" ||
+		!one.Start.Equal(edit.model.Start) || one.Summary != edit.model.Summary || one.Location != room {
+		t.Fatalf("scheduled %s, exception %s", tail.Start, one.Start)
+	}
+}
+
+func TestMoveToDayRefusesMissingAndAmbiguousTimes(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Paris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	start := time.Date(2026, 1, 7, 2, 30, 0, 0, loc)
+	d.stored = storedAs(t, ck, ical.VEvent{UID: "day", Start: ical.Timed(start, "Europe/Paris"), End: ical.Timed(start.Add(time.Hour), "Europe/Paris")})
+	for _, day := range []string{"2026-03-29", "2026-10-25"} {
+		date, err := ical.ParseTime(day, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.EventUpdate(t.Context(), "cal1", "ev1", EventPatch{Start: &date}); err == nil {
+			t.Errorf("02:30 accepted on %s", day)
+		}
+	}
+	if len(d.synced) != 0 {
+		t.Fatal("clock ambiguity wrote a change")
 	}
 }

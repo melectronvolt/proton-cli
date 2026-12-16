@@ -161,12 +161,12 @@ func (v VEvent) walk(skip bool, visit func(Occurrence) (bool, error)) error {
 		return err
 	}
 	for n := 1; ; n++ {
-		if n > maxExpansion {
-			return ErrTooManyOccurrences
-		}
 		t, ok := next()
 		if !ok {
 			return nil
+		}
+		if n > maxExpansion {
+			return ErrTooManyOccurrences
 		}
 		at := v.Start.At(t)
 		if skip && slices.ContainsFunc(v.ExDates, at.Equal) {
@@ -226,18 +226,19 @@ func (v VEvent) ExcludeOccurrence(occ DateTime) (VEvent, bool) {
 // gains an UNTIL. It reports false when nothing would be left, which is the
 // caller's cue to delete the event rather than store an empty series.
 func (v VEvent) TruncateBefore(occ DateTime, ordinal int) (VEvent, bool) {
-	if count := ruleCount(v.RRule); count > 0 {
-		remaining := ordinal - 1
-		if remaining < 1 {
-			return v, false
-		}
-		v.RRule = RuleWith(v.RRule, "COUNT", strconv.Itoa(remaining))
-		return v, true
-	}
 	if ordinal <= 1 {
 		return v, false
 	}
-	v.RRule = RuleWith(RuleWithout(v.RRule, "COUNT"), "UNTIL", UntilValue(v.Start.At(occ.Time)))
+	// Chaque partie conserve seulement ses propres annulations. Ne pas
+	// modifier la liste d'origine qui servira encore à construire la suite.
+	v.ExDates = slices.DeleteFunc(slices.Clone(v.ExDates), func(d DateTime) bool {
+		return !d.Time.Before(occ.Time)
+	})
+	if ruleCount(v.RRule) > 0 {
+		v.RRule = RuleWith(v.RRule, "COUNT", strconv.Itoa(ordinal-1))
+	} else {
+		v.RRule = RuleWith(RuleWithout(v.RRule, "COUNT"), "UNTIL", UntilValue(v.Start.At(occ.Time)))
+	}
 	return v, true
 }
 
@@ -259,8 +260,13 @@ func (v VEvent) AsOverride(series VEvent, occ DateTime) VEvent {
 func (v VEvent) AsFutureSeries(series VEvent, occ DateTime, ordinal int) VEvent {
 	v.UID = FutureUID(series.UID, series.Start.At(occ.Time))
 	v.RecurrenceID = nil
-	v.ExDates = nil
+	v.ExDates = slices.DeleteFunc(slices.Clone(series.ExDates), func(d DateTime) bool {
+		return d.Time.Before(occ.Time)
+	})
 	v.Sequence = 0
+	// Seule la règle héritée perd les occurrences déjà passées. Si une
+	// nouvelle règle est demandée, elle sera appliquée après cette étape.
+	v.RRule = series.RRule
 	if count := ruleCount(v.RRule); count > 0 {
 		remaining := count - (ordinal - 1)
 		if remaining < 1 {
