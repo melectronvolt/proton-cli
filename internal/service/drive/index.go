@@ -579,12 +579,15 @@ func (x *indexSession) fetchText(ctx context.Context, dc *Context, names *naming
 		// went to the trash - and writing down what it is now settles it.
 		return in, true, nil
 	}
-	parentKR, err := names.of(ctx, link.ParentLinkID)
+	names.mu.Lock()
+	parentKR, err := names.open(ctx, link.ParentLinkID)
 	if err != nil {
+		names.mu.Unlock()
 		skip.Record(ctx, skip.KindItem, in.LinkID, skip.Unreadable, err)
 		return stored{}, false, nil
 	}
 	nodeKR, err := unlockNode(link, parentKR, nil)
+	names.mu.Unlock()
 	if err != nil {
 		// Recorded and counted where it shows: a key that will not open is this
 		// account's permanent answer about the file, so the index settles for what
@@ -865,24 +868,18 @@ func newNaming(s *Service, dc *Context) *naming {
 // name is a link's name in the clear, which needs the key of the folder holding
 // it.
 func (f *naming) name(ctx context.Context, l Link) (string, error) {
-	kr, err := f.of(ctx, l.ParentLinkID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kr, err := f.open(ctx, l.ParentLinkID)
 	if err != nil {
 		return "", err
 	}
 	return decryptName(l.Name, kr)
 }
 
-// of is a folder's own key, found by opening every folder from the root down to
-// it. A tree is deep in tens rather than thousands, and every ancestor of the
-// next changed item is already open by then.
-func (f *naming) of(ctx context.Context, linkID string) (*pgp.KeyRing, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.open(ctx, linkID)
-}
-
-// open is of, with the folders already opened in hand. It recurses to itself
-// rather than to of, which holds the lock it is called under.
+// open returns a shared folder key. The caller must hold mu during lookup
+// and use: OpenPGP can update signature caches even during decryption.
+// Each file's own key and its transfer remain private to its worker.
 func (f *naming) open(ctx context.Context, linkID string) (*pgp.KeyRing, error) {
 	if linkID == "" {
 		return nil, fmt.Errorf("drive: a link with no parent has no name to read")
