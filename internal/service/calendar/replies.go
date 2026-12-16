@@ -106,8 +106,8 @@ func (s *Service) organizedEvent(ctx context.Context, uid string) (*stored, erro
 			return nil, err
 		}
 		e := s.decrypt(ctx, ck, raw)
-		if e.readErr != nil {
-			return nil, e.readErr
+		if err := e.changeError(); err != nil {
+			return nil, err
 		}
 		if !e.model.IsOverride() {
 			return &e, nil

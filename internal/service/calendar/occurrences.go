@@ -159,8 +159,8 @@ func (s *Service) loadSeries(ctx context.Context, ck *calKeys, calendarID string
 			continue
 		}
 		e := s.decrypt(ctx, ck, raw)
-		if e.readErr != nil {
-			return series{}, fmt.Errorf("read a series exception before changing it: %w", e.readErr)
+		if err := e.changeError(); err != nil {
+			return series{}, fmt.Errorf("read a series exception before changing it: %w", err)
 		}
 		if !e.model.IsOverride() {
 			continue
@@ -236,25 +236,34 @@ func (t occurrenceTarget) future() ical.VEvent {
 	return t.currentVEvent().AsFutureSeries(t.chain.master.model, t.at, t.instance.Number)
 }
 
-// Exceptions ne retient que le modèle et les dates nécessaires à l'aperçu.
-type Exceptions struct {
-	base  ical.VEvent
+// Reach conserve le modèle, un échantillon et les dates des exceptions.
+// Total reste nul pour une règle sans fin. Une séance annulée est décomptée.
+type Reach struct {
+	Base  ical.VEvent
+	Rows  []Event
+	Total *int
 	dates []ical.DateTime
 }
 
-func (c series) changes(base ical.VEvent, from *ical.DateTime) Exceptions {
+func (c series) changes(base ical.VEvent, from *ical.DateTime) Reach {
 	dates := slices.Clone(base.ExDates)
 	for _, o := range c.overrides {
 		if at := *o.model.RecurrenceID; from == nil || !at.Time.Before(from.Time) {
 			dates = append(dates, at)
 		}
 	}
-	return Exceptions{base: base, dates: dates}
+	return Reach{Base: base, dates: dates}
 }
 
 // Même calcul pour l'aperçu et l'écriture. Parcourir la nouvelle règle
 // une seule fois, jusqu'à la dernière exception au plus tard.
-func (x Exceptions) lost(next ical.VEvent) (map[int64]ical.DateTime, error) {
+func (x Reach) lost(next ical.VEvent) (map[int64]ical.DateTime, error) {
+	// Un changement de durée, de titre ou de visioconférence ne déplace
+	// aucune séance. Ne jamais en profiter pour nettoyer les exceptions.
+	old := x.Base
+	if old.RRule == next.RRule && old.Start.Equal(next.Start) && old.Start.AllDay == next.Start.AllDay && old.Start.TZID == next.Start.TZID {
+		return nil, nil
+	}
 	missing := make(map[int64]ical.DateTime, len(x.dates))
 	var last time.Time
 	for _, at := range x.dates {
@@ -279,8 +288,8 @@ func (x Exceptions) lost(next ical.VEvent) (map[int64]ical.DateTime, error) {
 }
 
 // Removed donne les dates d'origine qui n'existeraient plus après l'édition.
-func (x Exceptions) Removed(p EventPatch) ([]string, error) {
-	next, err := p.apply(x.base)
+func (x Reach) Removed(p EventPatch) ([]string, error) {
+	next, err := p.apply(x.Base)
 	if err != nil {
 		return nil, err
 	}
@@ -296,8 +305,8 @@ func (x Exceptions) Removed(p EventPatch) ([]string, error) {
 	return dates, nil
 }
 
-func (s *Service) exceptions(ctx context.Context, ck *calKeys, c series, updated *ical.VEvent, from *ical.DateTime, p EventPatch) ([]syncOp, error) {
-	missing, err := c.changes(*updated, from).lost(*updated)
+func (s *Service) exceptions(ctx context.Context, ck *calKeys, c series, original ical.VEvent, updated *ical.VEvent, from *ical.DateTime, p EventPatch) ([]syncOp, error) {
+	missing, err := c.changes(original, from).lost(*updated)
 	if err != nil {
 		return nil, err
 	}
@@ -371,12 +380,9 @@ func (s *Service) EventUpdate(ctx context.Context, calendarID, eventID string, p
 	if err != nil {
 		return nil, err
 	}
-	old, err := s.storedEvent(ctx, ck, calendarID, eventID)
+	old, err := s.readMaster(ctx, ck, calendarID, eventID)
 	if err != nil {
 		return nil, err
-	}
-	if old.readErr != nil {
-		return nil, fmt.Errorf("read the event before updating it: %w", old.readErr)
 	}
 	updated, made, unchanged, err := s.applyPatch(ctx, ck, p, old.model, old.raw.IsOrganizer)
 	if err != nil {
@@ -400,7 +406,7 @@ func (s *Service) EventUpdate(ctx context.Context, calendarID, eventID string, p
 		if !changeCall {
 			p.Meet = nil
 		}
-		ops, err = s.exceptions(ctx, ck, chain, &updated, nil, p)
+		ops, err = s.exceptions(ctx, ck, chain, old.model, &updated, nil, p)
 		if err != nil {
 			return nil, err
 		}
@@ -555,7 +561,7 @@ func (s *Service) SeriesSplit(ctx context.Context, calendarID, eventID, occurren
 	if unchanged {
 		p.Meet = nil
 	}
-	exceptions, err := s.exceptions(ctx, ck, target.chain, &remainder, &target.at, p)
+	exceptions, err := s.exceptions(ctx, ck, target.chain, future, &remainder, &target.at, p)
 	if err != nil {
 		return nil, err
 	}
@@ -676,12 +682,13 @@ func (s *Service) SeriesTruncate(ctx context.Context, calendarID, eventID, occur
 }
 
 func (s *Service) readMaster(ctx context.Context, ck *calKeys, calendarID, eventID string) (stored, error) {
-	e, err := s.storedEvent(ctx, ck, calendarID, eventID)
+	raw, err := s.rawEvent(ctx, calendarID, eventID)
 	if err != nil {
 		return stored{}, err
 	}
-	if e.readErr != nil {
-		return stored{}, fmt.Errorf("read the event before changing it: %w", e.readErr)
+	e := s.decrypt(ctx, ck, raw)
+	if err := e.changeError(); err != nil {
+		return stored{}, fmt.Errorf("read the event before changing it: %w", err)
 	}
 	return e, nil
 }

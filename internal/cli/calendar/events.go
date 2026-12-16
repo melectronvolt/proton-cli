@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -376,7 +377,7 @@ func eventsUpdateCmd() *cobra.Command {
 			if occurrence != "" && !onwards && c.Changed("rrule") {
 				return kit.Fail("One occurrence cannot have a recurrence rule.").Hint("use --onwards or name the whole series")
 			}
-			reached, err := reachOf(c, calID, eventID, occurrence)
+			reached, err := reachOf(c, calID, eventID, occurrence, onwards)
 			if err != nil {
 				return err
 			}
@@ -390,8 +391,8 @@ func eventsUpdateCmd() *cobra.Command {
 			}
 			extra := reached.extra()
 			var lost string
-			if (reached.series || onwards) && (patch.TouchesTimes() || patch.RRule != nil) {
-				dates, err := reached.changes.Removed(patch)
+			if reached.series && (patch.TouchesTimes() || patch.RRule != nil) {
+				dates, err := reached.Removed(patch)
 				if err != nil {
 					return err
 				}
@@ -404,9 +405,10 @@ func eventsUpdateCmd() *cobra.Command {
 				}
 			}
 			var res *calsvc.EventResult
+			ids := []string{calsvc.Reference(calID, eventID, occurrence)}
 			if err := kit.Mutate(c, ui.ResultSpec{
 				Action: ui.Updated, Kind: "events", Count: 1, Name: reached.name(d.title),
-				IDs: []string{calsvc.Reference(calID, eventID, occurrence)}, Preview: reached.preview(), Extra: extra,
+				IDs: ids, Preview: reached.preview(), Extra: extra,
 				Detail: clauses(reached.clause(occurrence, onwards), moved, length, meetClause(patch.Meet), lost),
 			}, func() error {
 				var err error
@@ -415,12 +417,19 @@ func eventsUpdateCmd() *cobra.Command {
 					res, err = c.App.Calendar.EventUpdate(c.Ctx, calID, eventID, patch)
 				case onwards:
 					res, err = c.App.Calendar.SeriesSplit(c.Ctx, calID, eventID, occurrence, patch)
+					// La référence initiale désigne désormais la partie terminée.
+					if err == nil {
+						ids[0] = calsvc.Reference(calID, res.ID, "")
+					}
 				default:
 					res, err = c.App.Calendar.OccurrenceUpdate(c.Ctx, calID, eventID, occurrence, patch)
 				}
 				return err
 			}); err != nil {
 				return err
+			}
+			if onwards && res != nil {
+				c.Note("New series: %s", ids[0])
 			}
 			showCall(c, res)
 			if res != nil && res.MeetUnchanged {
@@ -492,7 +501,7 @@ func (d *details) patch(c *kit.Invocation, calendarID string, reached *reach) (c
 	start := written.Anchored(zone)
 	p.Start = &start
 
-	gainsATimeOfDay := reached.allDay && !start.AllDay
+	gainsATimeOfDay := reached.Base.Start.AllDay && !start.AllDay
 	if !c.Changed("duration") && !c.Changed("end") && !gainsATimeOfDay {
 		return p, "", nil
 	}
@@ -537,40 +546,23 @@ func lengthClause(dur time.Duration, fromCalendar bool) string {
 const previewSample = 20
 
 type reach struct {
-	changes calsvc.Exceptions
-	title   string
-	allDay  bool
-	rows    []calsvc.Event
-	total   *int
-	series  bool
+	calsvc.Reach
+	series bool
 }
 
-func reachOf(c *kit.Invocation, calID, eventID, occurrence string) (*reach, error) {
-	if occurrence != "" {
-		ev, err := c.App.Calendar.EventGet(c.Ctx, calID, eventID, occurrence)
-		if err != nil {
-			return nil, err
-		}
-		one := 1
-		return &reach{title: ev.Title, allDay: ev.AllDay, rows: []calsvc.Event{ev.Event}, total: &one, changes: ev.Future}, nil
-	}
-	got, err := c.App.Calendar.Series(c.Ctx, calID, eventID, previewSample)
+func reachOf(c *kit.Invocation, calID, eventID, occurrence string, onwards bool) (*reach, error) {
+	got, err := c.App.Calendar.EventScope(c.Ctx, calID, eventID, occurrence, onwards, previewSample)
 	if err != nil {
 		return nil, err
 	}
-	r := &reach{rows: got.Rows, total: got.Total, changes: got.Changes}
-	if len(got.Rows) > 0 {
-		first := got.Rows[0]
-		r.title, r.allDay, r.series = first.Title, first.AllDay, first.RRule != ""
-	}
-	return r, nil
+	return &reach{Reach: *got, series: got.Base.Recurring()}, nil
 }
 
 func (r *reach) name(renamed string) string {
 	if renamed != "" {
 		return renamed
 	}
-	return r.title
+	return r.Base.Summary
 }
 
 func (r *reach) clause(occurrence string, onwards bool) string {
@@ -581,31 +573,19 @@ func (r *reach) clause(occurrence string, onwards bool) string {
 		return "on " + occurrence
 	case !r.series:
 		return ""
-	case r.total == nil:
+	case r.Total == nil:
 		return "and every occurrence of it, a series with no end"
-	case *r.total > 1:
-		return "and all " + ui.Quantity(*r.total, "occurrences") + " of it"
+	case *r.Total > 1:
+		return "and all " + ui.Quantity(*r.Total, "occurrences") + " of it"
 	}
 	return ""
 }
 
-func (r *reach) at() (ical.DateTime, bool) {
-	if len(r.rows) == 0 {
-		return ical.DateTime{}, false
-	}
-	first := r.rows[0]
-	if r.allDay {
-		return ical.Day(first.Start), true
-	}
-	return ical.Timed(first.Start, first.Zone), true
-}
-
 func (r *reach) moved(p calsvc.EventPatch) (string, error) {
-	at, ok := r.at()
-	if !p.TouchesTimes() || !ok {
+	if !p.TouchesTimes() || r.Base.Start.IsZero() {
 		return "", nil
 	}
-	landed, err := p.Lands(at)
+	landed, err := p.Lands(r.Base.Start)
 	if err != nil {
 		return "", err
 	}
@@ -616,14 +596,14 @@ func (r *reach) preview() func(*ui.UI) error {
 	if !r.series {
 		return nil
 	}
-	return kit.Preview("events", eventColumns(), r.rows)
+	return kit.Preview("events", eventColumns(), r.Rows)
 }
 
 func (r *reach) extra() map[string]any {
 	if !r.series {
 		return nil
 	}
-	return map[string]any{"occurrences": r.total}
+	return map[string]any{"occurrences": r.Total}
 }
 
 func clauses(parts ...string) string {
@@ -832,6 +812,7 @@ func eventsDeleteCmd() *cobra.Command {
 			targets := make([]target, 0, len(c.Args))
 			var rows []calsvc.Event
 			var reached *reach
+			var anySeries bool
 			counted, endless := 0, false
 			for _, ref := range c.Args {
 				calID, eventID, occurrence, err := resolveEvent(c, ref)
@@ -845,31 +826,38 @@ func eventsDeleteCmd() *cobra.Command {
 					return kit.Fail("--onwards needs a reference that names an occurrence.").
 						Hint("`events list` prints one, as CALENDAR/EVENT@2026-04-16T09:00")
 				}
-				reached, err = reachOf(c, calID, eventID, occurrence)
+				reached, err = reachOf(c, calID, eventID, occurrence, onwards)
 				if err != nil {
 					return err
 				}
+				// Repérer les sélections qui se recouvrent avant la première suppression.
+				if slices.ContainsFunc(targets, func(t target) bool {
+					return t.calID == calID && t.eventID == eventID && (onwards || occurrence == "" || t.occurrence == "" || t.occurrence == occurrence)
+				}) {
+					return kit.Fail("The same meeting is selected more than once.")
+				}
 				targets = append(targets, target{calID: calID, eventID: eventID, occurrence: occurrence})
-				rows = append(rows, reached.rows...)
-				if reached.total == nil {
+				anySeries = anySeries || reached.series
+				rows = append(rows, reached.Rows...)
+				if reached.Total == nil {
 					endless = true
 					continue
 				}
-				counted += *reached.total
+				counted += *reached.Total
 			}
 
 			refs := make([]string, 0, len(targets))
 			for _, t := range targets {
 				refs = append(refs, calsvc.Reference(t.calID, t.eventID, t.occurrence))
 			}
-			whole := &reach{rows: rows, total: &counted, series: reached.series}
+			whole := &reach{Reach: calsvc.Reach{Rows: rows, Total: &counted}, series: anySeries}
 			if endless {
-				whole.total = nil
+				whole.Total = nil
 			}
 			detail, name := "", ""
 			if len(targets) == 1 {
 				detail = reached.clause(targets[0].occurrence, onwards)
-				name = reached.title
+				name = reached.Base.Summary
 			}
 			return kit.Mutate(c, ui.ResultSpec{
 				Action: ui.Deleted, Kind: "events", Count: len(targets), IDs: refs,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	pgp "github.com/ProtonMail/gopenpgp/v3/crypto"
@@ -53,9 +54,10 @@ func (s *Service) userSettings(ctx context.Context) (userSettings, error) {
 }
 
 type Service struct {
-	C         proton.Doer
-	keys      keys.Get
-	canonical map[string]canonicalAddr
+	C           proton.Doer
+	keys        keys.Get
+	canonicalMu sync.Mutex
+	canonical   map[string]canonicalAddr
 
 	// What one invocation asks Proton for, asked for once. A calendar's own record,
 	// its unlocked keys, the list of calendars and the calendar settings are each

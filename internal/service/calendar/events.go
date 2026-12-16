@@ -195,10 +195,20 @@ func (e rawEvent) triggers() []string {
 }
 
 type stored struct {
-	raw     rawEvent
-	model   ical.VEvent
-	sig     pgphelper.VerifyResult
-	readErr error
+	raw       rawEvent
+	model     ical.VEvent
+	sig       pgphelper.VerifyResult
+	readErr   error
+	guestsErr error
+}
+
+// On peut encore montrer le titre d'une séance sans pouvoir lire ses invités.
+// La réécrire dans cet état risquerait de remplacer la liste par une liste vide.
+func (e stored) changeError() error {
+	if e.guestsErr != nil {
+		return fmt.Errorf("read the guest list: %w", e.guestsErr)
+	}
+	return e.readErr
 }
 
 func (s *Service) decrypt(ctx context.Context, ck *calKeys, raw rawEvent) stored {
@@ -211,15 +221,17 @@ func (s *Service) decrypt(ctx context.Context, ck *calKeys, raw rawEvent) stored
 	model, sig, err := readCards(ck.addr.Read,
 		cardSet{raw.SharedEvents, packet, decKR},
 		cardSet{raw.CalendarEvents, raw.CalendarKeyPacket, ck.calKR})
+	result := stored{raw: raw, model: model, sig: sig, readErr: err}
 	if err == nil && len(raw.AttendeesEvents) > 0 {
 		attendees, _, aerr := decryptEvent(raw.AttendeesEvents, packet, decKR, ck.addr.Read)
 		if aerr != nil {
+			result.guestsErr = aerr
 			skip.Record(ctx, skip.KindEvent, raw.ID, skip.Undecryptable, aerr)
 		} else {
-			model.Attendees = answered(attendees.Attendees, raw.AttendeesInfo.Attendees)
+			result.model.Attendees = answered(attendees.Attendees, raw.AttendeesInfo.Attendees)
 		}
 	}
-	return stored{raw: raw, model: model, sig: sig, readErr: err}
+	return result
 }
 
 type eventFetch func(ctx context.Context, calendarID string) ([]rawEvent, error)
@@ -544,7 +556,6 @@ func Reference(calendarID, eventID, occurrence string) string {
 type EventDetail struct {
 	Event
 	VideoCall *VideoCall `json:"video_call,omitempty"`
-	Future    Exceptions `json:"-" yaml:"-"`
 }
 
 type VideoCall struct {
@@ -607,16 +618,13 @@ func (s *Service) EventGet(ctx context.Context, calendarID, eventID, occurrence 
 	if err != nil {
 		return nil, err
 	}
-	return &EventDetail{Event: occ.row(), VideoCall: videoCall(occ.currentVEvent()), Future: occ.chain.changes(occ.future(), &occ.at)}, nil
+	return &EventDetail{Event: occ.row(), VideoCall: videoCall(occ.currentVEvent())}, nil
 }
 
-type Reach struct {
-	Changes Exceptions
-	Rows    []Event
-	Total   *int
-}
-
-func (s *Service) Series(ctx context.Context, calendarID, eventID string, sample int) (*Reach, error) {
+// EventScope prépare la portée exacte du changement avant confirmation.
+// La première ligne visible peut être déplacée ou annulée. Seule la règle
+// d'origine fournit alors l'heure habituelle pour les autres séances.
+func (s *Service) EventScope(ctx context.Context, calendarID, eventID, occurrence string, onwards bool, sample int) (*Reach, error) {
 	ck, err := s.unlockCalendar(ctx, calendarID)
 	if err != nil {
 		return nil, err
@@ -625,37 +633,47 @@ func (s *Service) Series(ctx context.Context, calendarID, eventID string, sample
 	if err != nil {
 		return nil, err
 	}
-	if !master.model.Recurring() {
-		one := 1
-		return &Reach{Rows: []Event{master.row()}, Total: &one}, nil
-	}
-	chain, err := s.loadSeries(ctx, ck, calendarID, master)
-	if err != nil {
-		return nil, err
-	}
-	total, err := master.model.CountOccurrences()
-	if err != nil {
-		return nil, err
-	}
-	var out []Event
-	if err := master.model.Walk(func(occ ical.Occurrence) bool {
-		if override := chain.overrideAt(occ.Start); override != nil {
-			row := override.row()
-			row.EventID = master.raw.ID
-			row.StoredID = override.raw.ID
-			row.Occurrence = occ.Start.String()
-			row.Number = occ.Number
-			row.RRule = master.model.RRule
-			row.addressed()
-			out = append(out, row)
-		} else {
-			out = append(out, master.occurrenceRow(occ))
+
+	one := 1
+	base := master.model
+	var chain series
+	var from *ical.DateTime
+	offset := 0
+	switch {
+	case occurrence != "":
+		target, err := s.resolveOccurrence(ctx, ck, calendarID, master, occurrence)
+		if err != nil {
+			return nil, err
 		}
-		return len(out) < sample
-	}); err != nil {
+		if !onwards {
+			return &Reach{Base: target.currentVEvent(), Rows: []Event{target.row()}, Total: &one}, nil
+		}
+		if target.instance.Number <= 1 {
+			return nil, errs.Problemf("This is the first occurrence.").Hint("drop @" + occurrence + " and --onwards to act on the whole series.")
+		}
+		chain, from, base = target.chain, &target.at, target.future()
+		offset = target.instance.Number - 1
+	case !base.Recurring():
+		return &Reach{Base: base, Rows: []Event{master.row()}, Total: &one}, nil
+	default:
+		chain, err = s.loadSeries(ctx, ck, calendarID, master)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	scope := chain.changes(base, from)
+	scope.Total, err = base.CountOccurrences()
+	if err != nil {
 		return nil, err
 	}
-	return &Reach{Rows: out, Total: total, Changes: chain.changes(master.model, nil)}, nil
+	err = base.Walk(func(occ ical.Occurrence) bool {
+		occ.Number += offset
+		target := occurrenceTarget{chain: chain, at: occ.Start, instance: occ, override: chain.overrideAt(occ.Start)}
+		scope.Rows = append(scope.Rows, target.row())
+		return len(scope.Rows) < sample
+	})
+	return &scope, err
 }
 
 func (s *Service) rawEvent(ctx context.Context, calendarID, eventID string) (rawEvent, error) {
@@ -669,14 +687,6 @@ func (s *Service) rawEvent(ctx context.Context, calendarID, eventID string) (raw
 		return rawEvent{}, err
 	}
 	return r.Event, nil
-}
-
-func (s *Service) storedEvent(ctx context.Context, ck *calKeys, calendarID, eventID string) (stored, error) {
-	raw, err := s.rawEvent(ctx, calendarID, eventID)
-	if err != nil {
-		return stored{}, err
-	}
-	return s.decrypt(ctx, ck, raw), nil
 }
 
 type EventInput struct {

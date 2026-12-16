@@ -32,6 +32,10 @@ func attendeeToken(uid string, addr canonicalAddr) string {
 // The answers are memoised for the life of the Service, and every address a
 // caller needs should be asked for in one call.
 func (s *Service) canonicalEmails(ctx context.Context, emails []string) (map[string]canonicalAddr, error) {
+	// Plusieurs réponses à des invitations peuvent concerner le même invité.
+	// Un seul appel remplit le cache pour une liste d'adresses donnée.
+	s.canonicalMu.Lock()
+	defer s.canonicalMu.Unlock()
 	out := make(map[string]canonicalAddr, len(emails))
 	var missing []string
 	for _, e := range emails {

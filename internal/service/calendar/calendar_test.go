@@ -198,6 +198,21 @@ func TestSelfTokensNamesAddressesByTheirCanonicalForm(t *testing.T) {
 	}
 }
 
+func TestConcurrentGuestLookup(t *testing.T) {
+	s := New(&attendeeDoer{}, testKeys(nil))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			const address = "guest@example.org"
+			got, err := s.canonicalEmails(t.Context(), []string{address})
+			if err != nil || got[address] != address {
+				t.Errorf("attendee lookup: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestCanonicalEmailsAsksOnceAndRefusesAnUnanswerableAddress(t *testing.T) {
 	t.Run("batches and caches", func(t *testing.T) {
 		calls := 0

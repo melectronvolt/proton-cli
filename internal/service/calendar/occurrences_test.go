@@ -578,6 +578,21 @@ func TestSplitKeepsARescheduledMeeting(t *testing.T) {
 	}
 }
 
+func TestEventWithUnreadableGuestsCanBeViewedButNotRewritten(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=3").model
+	d.stored = storedAs(t, ck, v)
+	d.stored.AttendeesEvents = []map[string]any{{"Type": float64(3), "Data": "broken"}}
+	if got, err := s.EventGet(t.Context(), "cal1", "ev1", ""); err != nil || got.Title != v.Summary {
+		t.Fatalf("partial event: %v", err)
+	}
+	title := "Change"
+	if _, err := s.EventUpdate(t.Context(), "cal1", "ev1", EventPatch{Title: &title}); err == nil || len(d.synced) != 0 {
+		t.Errorf("rewrote an incomplete event: %v", err)
+	}
+}
+
 func TestDeleteStopsIfTheEventCannotBeRead(t *testing.T) {
 	d := &syncDoer{t: t}
 	s, _ := meetService(t, d, &fakeMeetings{})
@@ -609,13 +624,13 @@ func TestPreviewNamesOnlyExceptionsThatWillBeRemoved(t *testing.T) {
 		raw.ID = []string{"kept", "removed"}[i]
 		d.others = append(d.others, raw)
 	}
-	scope, err := s.Series(t.Context(), "cal1", "ev1", 1)
+	scope, err := s.EventScope(t.Context(), "cal1", "ev1", "", false, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rule := "FREQ=WEEKLY;COUNT=3"
 	p := EventPatch{RRule: &rule}
-	lost, err := scope.Changes.Removed(p)
+	lost, err := scope.Removed(p)
 	if err != nil || len(lost) != 1 || lost[0] != "2026-04-27T09:00" || len(d.synced) != 0 {
 		t.Fatalf("preview = %v, %v", lost, err)
 	}
@@ -624,6 +639,41 @@ func TestPreviewNamesOnlyExceptionsThatWillBeRemoved(t *testing.T) {
 	}
 	if len(d.synced) != 2 || d.synced[0]["ID"] != "removed" || d.synced[0]["Event"] != nil {
 		t.Fatal("actions differ from preview")
+	}
+}
+
+func TestUnchangedRulePreservesEvenADistantException(t *testing.T) {
+	v := seriesStored(t, "FREQ=DAILY").model
+	view := Reach{Base: v, dates: []ical.DateTime{v.Start.At(v.Start.Time.AddDate(50, 0, 0))}}
+	dur := time.Hour
+	if lost, err := view.Removed(EventPatch{Duration: &dur}); err != nil || len(lost) != 0 {
+		t.Errorf("duration dropped an exception: %v, %v", lost, err)
+	}
+}
+
+func TestFuturePreviewCountsTheRemainingMeetings(t *testing.T) {
+	d := &syncDoer{t: t}
+	s, ck := meetService(t, d, &fakeMeetings{})
+	v := seriesStored(t, "FREQ=WEEKLY;COUNT=8").model
+	v, _ = v.ExcludeOccurrence(v.Start.At(atVienna(t, 4, 27, 9)))
+	d.stored = storedAs(t, ck, v)
+	edit := overrideStored(t, atVienna(t, 4, 20, 9), "Edited")
+	d.others = []rawEvent{storedAs(t, ck, edit.model)}
+	d.others[0].ID = "edited"
+	const at = "2026-04-20T09:00"
+	scope, err := s.EventScope(t.Context(), "cal1", "ev1", at, true, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.Total == nil || *scope.Total != 5 || len(scope.Rows) != 2 || scope.Rows[1].Number != 5 || scope.Rows[0].Title != "Edited" || !scope.Base.Start.Equal(*edit.model.RecurrenceID) {
+		t.Error("future preview lost an exception, the count or the original time")
+	}
+	one, err := s.EventScope(t.Context(), "cal1", "ev1", at, false, 2)
+	if err != nil || *one.Total != 1 || !one.Base.Start.Equal(edit.model.Start) {
+		t.Errorf("single edited meeting: %v", err)
+	}
+	if _, err := s.EventScope(t.Context(), "cal1", "ev1", v.Start.String(), true, 2); err == nil || len(d.synced) > 0 {
+		t.Fatal("preview accepted a split before the first meeting or sent an update")
 	}
 }
 

@@ -68,7 +68,7 @@ func TestSeriesLabelOnlyNamesASeriesFromOneOfItsOccurrences(t *testing.T) {
 }
 
 func TestTheReachClauseDescribesWhatTheReferenceAndTheFlagAskedFor(t *testing.T) {
-	series := func(total *int) *reach { return &reach{series: true, total: total} }
+	series := func(total *int) *reach { return &reach{series: true, Reach: calsvc.Reach{Total: total}} }
 	for _, tc := range []struct {
 		name       string
 		in         *reach
@@ -76,7 +76,7 @@ func TestTheReachClauseDescribesWhatTheReferenceAndTheFlagAskedFor(t *testing.T)
 		onwards    bool
 		want       string
 	}{
-		{"a one-off event", &reach{total: count(1)}, "", false, ""},
+		{"a one-off event", &reach{Reach: calsvc.Reach{Total: count(1)}}, "", false, ""},
 		{"a single occurrence", series(count(10)), "2026-04-16T09:00", false, "on 2026-04-16T09:00"},
 		{"an occurrence and its successors", series(count(10)), "2026-04-16T09:00", true,
 			"from 2026-04-16T09:00 onwards"},
@@ -94,12 +94,10 @@ func TestAMovedEventSaysWhenAndWhere(t *testing.T) {
 	if err != nil {
 		t.Skipf("Europe/Vienna is not available: %v", err)
 	}
-	meeting := &reach{rows: []calsvc.Event{{
-		Start: time.Date(2026, 4, 16, 9, 0, 0, 0, vienna), Zone: "Europe/Vienna",
-	}}}
-	wholeDay := &reach{allDay: true, rows: []calsvc.Event{{
-		Start: time.Date(2026, 4, 16, 0, 0, 0, 0, vienna), AllDay: true,
-	}}}
+	meeting := &reach{}
+	meeting.Base.Start = ical.Timed(time.Date(2026, 4, 16, 9, 0, 0, 0, vienna), "Europe/Vienna")
+	wholeDay := &reach{}
+	wholeDay.Base.Start = ical.Day(time.Date(2026, 4, 16, 0, 0, 0, 0, vienna))
 	moment := ical.Timed(time.Date(2026, 4, 16, 10, 0, 0, 0, vienna), "Europe/Vienna")
 	day := ical.Day(time.Date(2026, 4, 20, 0, 0, 0, 0, vienna))
 	allDay, timed := true, false
