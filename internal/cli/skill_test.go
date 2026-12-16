@@ -37,7 +37,7 @@ const bodyLimit = 500
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func TestTheSkillIsOneAnAgentCanLoad(t *testing.T) {
-	s := newSkill(newRoot(), "dev")
+	s := newSkill(catalogRoot(), "dev")
 
 	var front struct {
 		Name          string `yaml:"name"`
@@ -94,7 +94,7 @@ func TestTheSkillIsOneAnAgentCanLoad(t *testing.T) {
 // --body-only is the same document without its frontmatter, which is what an
 // agent reading it as it runs wants and what a skill of somebody's own points at.
 func TestTheBodyIsTheDocumentWithoutItsFrontmatter(t *testing.T) {
-	s := newSkill(newRoot(), "dev")
+	s := newSkill(catalogRoot(), "dev")
 	if strings.HasPrefix(s.Body, "---") {
 		t.Error("the body opens with a frontmatter fence")
 	}
@@ -113,7 +113,7 @@ func TestTheBodyIsTheDocumentWithoutItsFrontmatter(t *testing.T) {
 // somebody - here, something - to run what is gone. The difference is that an
 // agent will run it.
 func TestTheSkillNamesOnlyCommandsThatExist(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	found := invocations(root, newSkill(root, "dev").Text())
 	if len(found) == 0 {
 		t.Fatal("read no command lines out of the skill; the checker is not looking at it")
@@ -136,7 +136,7 @@ func TestTheSkillNamesOnlyCommandsThatExist(t *testing.T) {
 // check that asks the generator what the answer is agrees with it whatever it
 // says.
 func TestTheMapNamesEverythingTheTreeHolds(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	body := newSkill(root, "dev").Body
 
 	var walk func(*cobra.Command)
@@ -178,7 +178,7 @@ func TestTheMapNamesEverythingTheTreeHolds(t *testing.T) {
 // Every listing that can be narrowed says so, because a filter an agent has
 // never heard of is the one mistake that answers wrongly and exits zero.
 func TestEveryListingThatTakesFiltersShowsThem(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	body := newSkill(root, "dev").Body
 
 	var walk func(*cobra.Command)
@@ -226,7 +226,7 @@ func filterLine(body, path string) string {
 }
 
 func TestTheSkillReadsTheSame(t *testing.T) {
-	checkGolden(t, "skill", newSkill(newRoot(), "dev").Text())
+	checkGolden(t, "skill", newSkill(catalogRoot(), "dev").Text())
 }
 
 // mapLine is the skill's line for a command path, so a missing verb is reported

@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/profile"
 	"github.com/roman-16/proton-cli/internal/units"
 )
@@ -115,9 +114,6 @@ func New(opts Options) *Client {
 		hc = &given
 	}
 	hc.CheckRedirect = SameOrigin
-	if buildmode.Restricted {
-		hc.Transport = sessionTransport{next: hc.Transport}
-	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()
@@ -580,7 +576,7 @@ func repeatable(req Request) bool {
 }
 
 func worthRepeating(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, errRestricted) {
 		return false
 	}
 	var netErr *NetworkError

@@ -23,7 +23,7 @@ func invitationNote() string {
 const unreadInvitation = "The invitation attached to a message would not open, so the answer in it is not on the event."
 
 func recordAnswers(c *kit.Invocation, msgs []mailsvc.Full) error {
-	// Reading a message must not silently edit a calendar.
+	// Lire un courriel ne doit pas modifier l'agenda en silence.
 	if buildmode.Restricted {
 		return nil
 	}

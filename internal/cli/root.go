@@ -25,6 +25,7 @@ import (
 	"github.com/roman-16/proton-cli/internal/cli/kit"
 	mailcmd "github.com/roman-16/proton-cli/internal/cli/mail"
 	meetcmd "github.com/roman-16/proton-cli/internal/cli/meet"
+	passcmd "github.com/roman-16/proton-cli/internal/cli/pass"
 	selfcmd "github.com/roman-16/proton-cli/internal/cli/self"
 	"github.com/roman-16/proton-cli/internal/config"
 	"github.com/roman-16/proton-cli/internal/confirm"
@@ -79,8 +80,19 @@ func (g *globalFlags) settings(pf *pflag.FlagSet) config.Flags {
 	}
 }
 
-func newRoot() *cobra.Command {
+// Le catalogue complet sert aussi de référence pour tester la documentation.
+// Seul le fichier de construction standard importe la commande d'API libre.
+func standardRoot(api *cobra.Command) *cobra.Command {
+	return assembleRoot(accountcmd.New(), func(root *cobra.Command, add func(string, ...*cobra.Command)) {
+		add(kit.GroupAccount, api)
+		add(kit.GroupSelf, selfcmd.ChangelogCmd(), selfcmd.ReportCmd(version), selfcmd.UpdateCmd(version),
+			selfcmd.UninstallCmd(), selfcmd.VersionCmd(version), completionCmd(root), skillCmd(root, version))
+	})
+}
+
+func assembleRoot(account *cobra.Command, extras func(*cobra.Command, func(string, ...*cobra.Command))) *cobra.Command {
 	var g globalFlags
+	restricted := extras == nil
 
 	root := &cobra.Command{
 		Use:   kit.Program,
@@ -92,8 +104,8 @@ func newRoot() *cobra.Command {
 		SilenceErrors: true,
 	}
 
-	if buildmode.Restricted {
-		root.Short = "Proton Mail, Drive, Calendar, Contacts and Meet (restricted)"
+	if restricted {
+		root.Short = "Proton Mail, Drive, Calendar, Contacts, Meet and Pass (restricted)"
 		root.Long = root.Short
 		root.Version += " (restricted)"
 		root.CompletionOptions.DisableDefaultCmd = true
@@ -126,7 +138,7 @@ func newRoot() *cobra.Command {
 	// spending a line on each of the 164 help screens. It stays a flag as well as
 	// PROTON_API_URL because a shell that cannot prefix a variable onto one
 	// command still has to be able to do it.
-	if !buildmode.Restricted {
+	if !restricted {
 		pf.StringVar(&g.apiURL, "api-url", "", "API base URL (env: PROTON_API_URL)")
 		if err := pf.MarkHidden("api-url"); err != nil {
 			panic(err)
@@ -197,22 +209,13 @@ func newRoot() *cobra.Command {
 			root.AddCommand(c)
 		}
 	}
-	add(kit.GroupApps, mailcmd.New(), drivecmd.New(), calendarcmd.New(), contactscmd.New(), meetcmd.New())
-	add(kit.GroupAccount, accountcmd.New(), indexcmd.New())
-	addOptionalCommands(root, add)
+	add(kit.GroupApps, mailcmd.New(), drivecmd.New(), calendarcmd.New(), contactscmd.New(), meetcmd.New(), passcmd.New())
+	add(kit.GroupAccount, account, indexcmd.New())
+	if extras != nil {
+		extras(root, add)
+	}
 
 	attachExamples(root)
-	if buildmode.Restricted {
-		for _, cmd := range root.Commands() {
-			if cmd.Name() == "account" {
-				for _, leaf := range cmd.Commands() {
-					if leaf.Name() == "login" {
-						leaf.Example = "proton account login --qr"
-					}
-				}
-			}
-		}
-	}
 	installHelp(root)
 	kit.InstallArguments(root)
 
@@ -278,8 +281,11 @@ func crashed(w io.Writer, root *cobra.Command, value any, stack []byte) int {
 	if a != nil {
 		a.Crashed(value, stack)
 	}
-	ui.WriteError(w, errs.Problemf("%s crashed. This is a bug.", kit.Program).
-		Hint(kit.Program+" report").Exit(errs.ExitBug), errorStyle(root), shortIDs(root))
+	problem := errs.Problemf("%s crashed. This is a bug.", kit.Program).Exit(errs.ExitBug)
+	if !buildmode.Restricted {
+		problem = problem.Hint(kit.Program + " report")
+	}
+	ui.WriteError(w, problem, errorStyle(root), shortIDs(root))
 	if a != nil {
 		a.Ended(errs.ExitBug, fmt.Errorf("panic: %v", value))
 	}

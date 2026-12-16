@@ -5,10 +5,22 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/roman-16/proton-cli/internal/buildmode"
 )
 
-// Apply the policy to each HTTP exchange, including retries and redirects.
-// Drive's separate block client uses storage tokens, never the API session.
+// NewSession construit les clients de l'application, y compris à la déconnexion.
+// Les tests du protocole peuvent utiliser New avec leur serveur local isolé.
+func NewSession(opts Options) *Client {
+	c := New(opts)
+	if buildmode.Restricted {
+		c.hc.Transport = sessionTransport{next: c.hc.Transport}
+	}
+	return c
+}
+
+// Le filtre vérifie chaque envoi, y compris après une redirection. Drive
+// utilise un autre client pour les blocs, sans la session de l'API.
 type sessionTransport struct{ next http.RoundTripper }
 
 var errRestricted = errors.New("request outside the restricted Proton profile")
@@ -33,8 +45,8 @@ func allowedAPI(u *url.URL) bool {
 	default:
 		return false
 	}
-	// URL.Path is already unescaped once. Reject ambiguous second decodings,
-	// encoded delimiters and dot components before considering the API family.
+	// Path est déjà décodé une fois. Refuser les chemins dont un second
+	// décodage ou un nettoyage pourrait modifier la destination.
 	escaped := strings.ToLower(u.EscapedPath())
 	if strings.ContainsAny(u.Path, "%\\?#\x00") || strings.Contains(escaped, "%2f") {
 		return false
@@ -50,7 +62,7 @@ func allowedAPI(u *url.URL) bool {
 	}
 	family, _, _ := strings.Cut(rest, "/")
 	switch family {
-	case "account", "auth", "calendar", "contacts", "core", "domains", "drive", "importer", "kt", "mail", "meet":
+	case "account", "auth", "calendar", "contacts", "core", "domains", "drive", "importer", "kt", "mail", "meet", "pass":
 		return true
 	}
 	return false

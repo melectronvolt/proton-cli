@@ -4,6 +4,8 @@
 
 # proton-cli
 
+**[Guide en français du fork — installation et exemples d’utilisation](RESTRICTED.md)**
+
 **Your CLI for Proton Mail, Drive, Calendar, Pass, Meet and Contacts.**
 
 _One binary, end-to-end encrypted. A community project, not affiliated with Proton AG._

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/roman-16/proton-cli/internal/buildmode"
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/proton"
 	"strings"
@@ -90,7 +91,10 @@ func TestACrashSaysOneSentenceAndNotAStack(t *testing.T) {
 		t.Errorf("a crash exited %d, want %d", code, errs.ExitBug)
 	}
 	got := screen.String()
-	for _, want := range []string{"crashed", "This is a bug", "proton report"} {
+	if strings.Contains(got, "proton report") == buildmode.Restricted {
+		t.Errorf("report advice disagrees with build: %s", got)
+	}
+	for _, want := range []string{"crashed", "This is a bug"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the crash screen does not say %q:\n%s", want, got)
 		}
@@ -109,7 +113,7 @@ func TestOnlyABugIsWorthReporting(t *testing.T) {
 		err     error
 		invited bool
 	}{
-		{errs.Bug(errors.New("failed to unlock any address keys")), true},
+		{errs.Bug(errors.New("failed to unlock any address keys")), !buildmode.Restricted},
 		{errs.Problemf("Profile %q is not signed in.", "work").Exit(2), false},
 		{&errs.NotFound{Kind: "message", Ref: "x"}, false},
 		{errors.New("unknown flag: --bogus"), false},

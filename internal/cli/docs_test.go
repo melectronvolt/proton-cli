@@ -96,7 +96,7 @@ var enumerations = []enumeration{{
 }}
 
 func TestPagesThatPromiseAWholeListHaveTheWholeList(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	for _, e := range enumerations {
 		members := e.members(root)
 		if len(members) == 0 {
@@ -169,7 +169,7 @@ var flagsNamedElsewhere = map[string]map[string]string{
 }
 
 func TestEveryFlagTheHelpNamesIsOnThatCommand(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	spoken := map[string]map[string]bool{}
 	var problems []string
 	for _, c := range everyCommand(root) {
@@ -241,7 +241,7 @@ func TestEveryFlagTheHelpNamesIsOnThatCommand(t *testing.T) {
 var otherPrograms = []string{"brew ", "npm ", "winget "}
 
 func TestEveryFlagTheCLIPrintsExists(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	known := map[string]bool{}
 	root.PersistentFlags().VisitAll(func(f *pflag.Flag) { known[f.Name] = true })
 	for _, c := range everyCommand(root) {
@@ -332,7 +332,7 @@ func printedStrings(t *testing.T, dirs []string) []printed {
 // screen would pass while every screen rotted, and one that read a flag off the
 // wrong command would fail on prose that is right.
 func TestTheHelpCheckerReadsWhatAScreenNames(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	for _, c := range []struct {
 		name string
 		at   []string
@@ -408,7 +408,7 @@ func TestTheHelpCheckerReadsWhatAScreenNames(t *testing.T) {
 // other. Guessing is worse than the loose check it would replace: an instruction
 // read off the wrong command fails on prose that is right.
 func TestThePrintedCheckerReadsACommandLineOnlyWhenItIsOne(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	for _, c := range []struct{ name, span, want string }{
 		{"a line naming one command", "pass items update REF --secret-file totp-uri=FILE",
 			"proton pass items update"},
@@ -593,7 +593,7 @@ func TestEveryCommandTheDocsShowExists(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("found no documentation to check; the walk is broken")
 	}
-	root := newRoot()
+	root := catalogRoot()
 
 	var problems []string
 	for _, path := range files {
@@ -625,7 +625,7 @@ func TestEveryCommandTheDocsShowExists(t *testing.T) {
 // command itself ever ceasing to exist. It is deliberately narrow: only long
 // flags, only lines that named the program, and nothing after a pipe.
 func TestTheDocsCheckerFindsAFlagThatIsNotThere(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	for _, c := range []struct {
 		src  string
 		want []string
@@ -660,7 +660,7 @@ func TestTheDocsCheckerFindsAFlagThatIsNotThere(t *testing.T) {
 // The checker earns its own test: a documentation check that silently matched
 // nothing would pass forever while the pages rotted.
 func TestTheDocsCheckerReadsWhatThePagesSay(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	for _, c := range []struct {
 		src   string
 		want  string // the invocation it should find, or "" for none

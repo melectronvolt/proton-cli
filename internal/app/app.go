@@ -33,6 +33,7 @@ import (
 	"github.com/roman-16/proton-cli/internal/service/drive"
 	"github.com/roman-16/proton-cli/internal/service/mail"
 	"github.com/roman-16/proton-cli/internal/service/meet"
+	"github.com/roman-16/proton-cli/internal/service/pass"
 	"github.com/roman-16/proton-cli/internal/ui"
 )
 
@@ -48,7 +49,7 @@ type App struct {
 	Calendar *calendar.Service
 	Meet     *meet.Service
 	Contacts *contacts.Service
-	optionalServices
+	Pass     *pass.Service
 
 	Index *search.Store
 
@@ -65,9 +66,10 @@ type App struct {
 
 	Verified string
 
-	run     *runlog.Run
-	started time.Time
-	version string
+	run       *runlog.Run
+	started   time.Time
+	version   string
+	newClient func(proton.Options) *proton.Client
 
 	zone  zoneCache
 	mu    sync.Mutex
@@ -93,6 +95,11 @@ type Options struct {
 }
 
 func New(opts Options) (*App, error) {
+	return newApp(opts, proton.NewSession)
+}
+
+// La même politique réseau s'applique à tous les profils de cette instance.
+func newApp(opts Options, newClient func(proton.Options) *proton.Client) (*App, error) {
 	profileName := opts.Profile
 
 	apiURL := firstNonEmpty(opts.APIURL, os.Getenv("PROTON_API_URL"))
@@ -117,7 +124,7 @@ func New(opts Options) (*App, error) {
 		Salt:     salt,
 	})
 	slog.SetDefault(u.Log)
-	c := proton.New(proton.Options{
+	c := newClient(proton.Options{
 		BaseURL: apiURL, Logger: u.Log, Profile: profileName,
 		UserAgent: userAgent, DryRun: opts.DryRun,
 	})
@@ -139,6 +146,7 @@ func New(opts Options) (*App, error) {
 
 	a := &App{
 		Profile:       profileName,
+		newClient:     newClient,
 		run:           run,
 		version:       opts.Version,
 		Creds:         newCredentials(u, email),
@@ -170,7 +178,10 @@ func New(opts Options) (*App, error) {
 	a.Meet = meet.New(c, a.Unlock)
 	a.Calendar.SetMeetings(a.Meet)
 	a.Contacts = contacts.New(c, a.Unlock)
-	a.setupOptionalServices()
+	a.Pass = pass.New(c, a.Unlock)
+	if buildmode.Restricted {
+		a.IDCache = nil
+	}
 	c.SetStore(profileStore{a})
 	c.SetSessionGuard(func() error { return a.Authenticate(context.Background()) })
 	a.Creds.stdinOwner = a.Stdin
@@ -337,7 +348,7 @@ func (a *App) revokeSaved(ctx context.Context, name profile.Name) error {
 	if sess == nil {
 		return nil
 	}
-	c := proton.New(proton.Options{
+	c := a.newClient(proton.Options{
 		BaseURL: sess.BaseURL, Profile: name, Logger: a.UI.Log,
 		UserAgent: defaultUserAgent(a.version),
 	})
@@ -512,7 +523,7 @@ func (a *App) LoginQR(ctx context.Context, show func(code string) error) error {
 }
 
 func (a *App) AccessInto(ctx context.Context, target profile.Name, sess account.AccessSession) (string, error) {
-	c := proton.New(proton.Options{
+	c := a.newClient(proton.Options{
 		BaseURL: a.API.BaseURL(), AppVersion: a.API.AppVersion(),
 		Profile: target, Logger: a.UI.Log, UserAgent: defaultUserAgent(a.version),
 	})
@@ -584,6 +595,8 @@ func (a *App) SignInDevice(ctx context.Context, code fork.Code) error {
 }
 
 func (a *App) unlockPass(ctx context.Context) error {
+	// La connexion par QR laisse à Pass le soin de demander son mot de
+	// passe supplémentaire, uniquement si une commande en a besoin.
 	if buildmode.Restricted || !a.Creds.ExtraPasswordOffered() {
 		return nil
 	}

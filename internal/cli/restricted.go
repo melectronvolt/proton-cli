@@ -8,8 +8,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// This check runs before config, session reads and network access. No config
-// file, confirmation policy or shell flag can enable omitted command trees.
+// Vérifier la commande avant de lire la configuration ou d'ouvrir la session.
+// Un fichier de réglages ne peut donc pas valider une écriture à notre place.
 func (g *globalFlags) checkRestricted(cmd *cobra.Command) error {
 	if os.Getenv("PROTON_API_URL") != "" {
 		return errs.Problemf("Unset PROTON_API_URL to use the restricted build.").Exit(6)
@@ -25,7 +25,7 @@ func (g *globalFlags) checkRestricted(cmd *cobra.Command) error {
 		return nil
 	}
 	switch cmd.Name() {
-	case "list", "get", "count", "watch":
+	case "list", "get", "count", "watch", "generate", "totp":
 		if !kit.Mutating[cmd.Name()] {
 			return nil
 		}

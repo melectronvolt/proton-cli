@@ -2,6 +2,9 @@
 
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	accountcmd "github.com/roman-16/proton-cli/internal/cli/account"
+	"github.com/spf13/cobra"
+)
 
-func addOptionalCommands(_ *cobra.Command, _ func(string, ...*cobra.Command)) {}
+func newRoot() *cobra.Command { return assembleRoot(accountcmd.Session(), nil) }

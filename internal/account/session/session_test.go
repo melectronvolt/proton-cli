@@ -113,7 +113,11 @@ func TestSaveLeavesNoLeftoverFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, "proton-cli", "sessions"))
+	root, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "sessions"))
 	if err != nil {
 		t.Fatal(err)
 	}

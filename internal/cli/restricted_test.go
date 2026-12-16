@@ -22,7 +22,7 @@ func TestRestrictedSurface(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got := strings.Join(names(root), " "); got != "account calendar contacts drive help index mail meet" {
+	if got := strings.Join(names(root), " "); got != "account calendar contacts drive help index mail meet pass" {
 		t.Errorf("unexpected command groups %q", got)
 	}
 	a, _, err := root.Find([]string{"account"})
@@ -34,7 +34,7 @@ func TestRestrictedSurface(t *testing.T) {
 	}
 	var visit func(*cobra.Command)
 	visit = func(c *cobra.Command) {
-		if c.Flags().Lookup("extra-password-file") != nil {
+		if c.Flags().Lookup("extra-password-file") != nil && !strings.HasPrefix(c.CommandPath(), "proton pass ") {
 			t.Errorf("Pass credential on %s", c.CommandPath())
 		}
 		for _, sub := range c.Commands() {
@@ -55,7 +55,7 @@ func TestRestrictedRefusals(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("PROTON_API_URL", "")
 	for _, args := range []string{
-		"pass items list --yes", "account export --yes", "account keys list",
+		"pass items delete example", "pass export", "account export --yes", "account keys list",
 		"api GET /pass/v1", "update --yes", "upgrade --yes", "self-update --yes",
 		"account login --extra-password-file -", "account login", "mail messages send",
 		"contacts delete unknown", "drive items download /file", "account logout",

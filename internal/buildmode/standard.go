@@ -1,7 +1,7 @@
 //go:build !restricted
 
-// Package buildmode selects the command and network policy at compile time.
+// Package buildmode fixe les droits du programme à la compilation.
 package buildmode
 
-// Restricted is off for the ordinary upstream build.
+// Restricted est désactivé pour la version standard du projet.
 const Restricted = false

@@ -32,7 +32,7 @@ func TestHelpReadsTheSameOnEveryShapeOfCommand(t *testing.T) {
 		{name: "help_leaf", path: []string{"mail", "messages", "send"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			root := newRoot()
+			root := catalogRoot()
 			cmd, _, err := root.Find(c.path)
 			if err != nil {
 				t.Fatalf("find %v: %v", c.path, err)

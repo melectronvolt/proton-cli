@@ -14,6 +14,7 @@ import (
 	"github.com/roman-16/proton-cli/internal/config"
 	"github.com/roman-16/proton-cli/internal/errs"
 	"github.com/roman-16/proton-cli/internal/profile"
+	"github.com/roman-16/proton-cli/internal/proton"
 )
 
 type revokeServer struct {
@@ -46,11 +47,11 @@ func newRevokeServer(t *testing.T, refuse map[string]int) *revokeServer {
 
 func newTestApp(t *testing.T, name, apiURL string) *App {
 	t.Helper()
-	a, err := New(Options{
+	a, err := newApp(Options{
 		Resolved: config.Resolved{Profile: profile.MustParse(name), NoLog: true, NoInput: true},
 		APIURL:   apiURL,
 		Version:  "dev",
-	})
+	}, proton.New)
 	if err != nil {
 		t.Fatal(err)
 	}

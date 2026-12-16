@@ -1,7 +1,7 @@
 //go:build restricted
 
-// Package buildmode selects the command and network policy at compile time.
+// Package buildmode fixe les droits du programme à la compilation.
 package buildmode
 
-// Restricted removes vault, raw API, administration and self-management access.
+// Restricted omet l'API libre, l'administration du compte et les mises à jour intégrées.
 const Restricted = true

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"unicode"
 
+	apicmd "github.com/roman-16/proton-cli/internal/cli/api"
 	"github.com/roman-16/proton-cli/internal/cli/kit"
 	"github.com/roman-16/proton-cli/internal/config"
 	"github.com/roman-16/proton-cli/internal/redact"
@@ -23,6 +24,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
+
+// Les exemples et les références publiées décrivent le catalogue complet.
+// Les tests Restricted vérifient séparément le binaire installé.
+func catalogRoot() *cobra.Command { return standardRoot(apicmd.New()) }
 
 func partition(t *testing.T) (leaves, groups []*cobra.Command) {
 	t.Helper()
@@ -41,7 +46,7 @@ func partition(t *testing.T) (leaves, groups []*cobra.Command) {
 			walk(sub)
 		}
 	}
-	walk(newRoot())
+	walk(catalogRoot())
 	return leaves, groups
 }
 
@@ -87,10 +92,10 @@ func TestGroupsRejectAnUnknownSubcommand(t *testing.T) {
 	_, groups := partition(t)
 	for _, c := range groups {
 		path := strings.Fields(c.CommandPath())[1:]
-		if err := unknownSubcommand(newRoot(), append(append([]string{}, path...), "nope")); err == nil {
+		if err := unknownSubcommand(catalogRoot(), append(append([]string{}, path...), "nope")); err == nil {
 			t.Errorf("%s: takes an unknown subcommand without complaint", cmdPath(c))
 		}
-		if err := unknownSubcommand(newRoot(), path); err != nil {
+		if err := unknownSubcommand(catalogRoot(), path); err != nil {
 			t.Errorf("%s: rejects being called on its own: %v", cmdPath(c), err)
 		}
 	}
@@ -169,7 +174,7 @@ func TestEveryReferenceCompletesFromSomethingListable(t *testing.T) {
 }
 
 func TestEveryCrossReferenceNamesACollection(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	names := regexp.MustCompile(`Ref: +"([^"]+)"`)
 	err := filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
@@ -241,7 +246,7 @@ func TestSharedFlagNamesShareOneMeaning(t *testing.T) {
 		}
 	}
 	global := map[string]bool{}
-	newRoot().PersistentFlags().VisitAll(func(f *pflag.Flag) { global[f.Name] = true })
+	catalogRoot().PersistentFlags().VisitAll(func(f *pflag.Flag) { global[f.Name] = true })
 	for name := range kit.Flags {
 		if len(users[name]) == 0 && !global[name] {
 			t.Errorf("kit.Flags declares --%s and no command takes it", name)
@@ -292,7 +297,7 @@ var kitFlagUsage = map[string]string{
 var domainsByCollection = map[string]bool{"access": true, "format": true, "sort": true, "type": true}
 
 func TestAFlagNameNamesOneSetOfValues(t *testing.T) {
-	newRoot()
+	catalogRoot()
 
 	domains := map[string]map[string][]string{}
 	for path, values := range kit.DeclaredEnums() {
@@ -412,7 +417,7 @@ func TestCollectionsUnderSettingsMirrorASettingsPage(t *testing.T) {
 }
 
 func TestEverySettingSetTakesIsOneGetReports(t *testing.T) {
-	newRoot()
+	catalogRoot()
 	tables := kit.DeclaredSettings()
 	if len(tables) == 0 {
 		t.Fatal("found no settings tables; the registry is broken")
@@ -562,7 +567,7 @@ func TestNoEnvironmentVariableCarriesACredential(t *testing.T) {
 func TestEverySettingsKeyIsAlsoAFlag(t *testing.T) {
 	variableOnly := map[string]bool{"no-update-check": true}
 
-	pf := newRoot().PersistentFlags()
+	pf := catalogRoot().PersistentFlags()
 	for _, key := range settingsKeys(t) {
 		if variableOnly[key] {
 			continue
@@ -606,7 +611,7 @@ func settingsKeys(t *testing.T) []string {
 }
 
 func TestNoLeafShadowsAGlobalFlag(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	global := map[string]bool{}
 	root.PersistentFlags().VisitAll(func(f *pflag.Flag) { global[f.Name] = true })
 
@@ -1291,7 +1296,7 @@ func TestEveryExampleIsTheCommandItIllustrates(t *testing.T) {
 				t.Errorf("%s: example %q should start with `%s`", cmdPath(c), line, kit.Program)
 				continue
 			}
-			found, rest, err := newRoot().Find(args[1:])
+			found, rest, err := catalogRoot().Find(args[1:])
 			if err != nil || found.CommandPath() != c.CommandPath() {
 				t.Errorf("%s: example %q resolves to %q", cmdPath(c), line, found.CommandPath())
 				continue
@@ -1412,7 +1417,7 @@ func TestOnlyTheRootDefinesShorthands(t *testing.T) {
 }
 
 func TestShorthandsAreDeclared(t *testing.T) {
-	root := newRoot()
+	root := catalogRoot()
 	seen := map[string]bool{}
 	check := func(f *pflag.Flag) {
 		if f.Shorthand == "" {

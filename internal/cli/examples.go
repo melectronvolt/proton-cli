@@ -1505,7 +1505,7 @@ var examples = map[string][]string{
 func attachExamples(root *cobra.Command) {
 	var walk func(*cobra.Command)
 	walk = func(c *cobra.Command) {
-		if lines, ok := examples[c.CommandPath()]; ok {
+		if lines, ok := examples[c.CommandPath()]; ok && c.Example == "" {
 			c.Example = strings.Join(lines, "\n")
 		}
 		for _, sub := range c.Commands() {
