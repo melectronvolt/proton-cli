@@ -50,7 +50,7 @@ func allowedAPI(u *url.URL) bool {
 	}
 	family, _, _ := strings.Cut(rest, "/")
 	switch family {
-	case "account", "auth", "calendar", "contacts", "core", "drive", "importer", "kt", "mail", "meet":
+	case "account", "auth", "calendar", "contacts", "core", "domains", "drive", "importer", "kt", "mail", "meet":
 		return true
 	}
 	return false

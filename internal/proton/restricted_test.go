@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 )
 
 func TestRestrictedAPI(t *testing.T) {
-	for _, family := range []string{"auth", "core", "calendar", "contacts", "mail", "drive", "meet", "kt", "account", "importer"} {
+	for _, family := range []string{"auth", "core", "calendar", "contacts", "mail", "drive", "domains", "meet", "kt", "account", "importer"} {
 		u, err := url.Parse(DefaultBaseURL + "/" + family + "/v1/items?key=value")
 		if err != nil || !allowedAPI(u) {
 			t.Fatalf("missing family %s", family)
@@ -57,4 +59,37 @@ func TestRestrictedRedirect(t *testing.T) {
 	if !errors.Is(err, errRestricted) || len(recorder.hosts) != 1 {
 		t.Fatalf("expected exactly one authorized request, got %d: %v", len(recorder.hosts), err)
 	}
+}
+
+// TestRestrictedRecordedRoutes checks the upstream inventory offline. New
+// product families need review before a build can be distributed.
+func TestRestrictedRecordedRoutes(t *testing.T) {
+	inventory, err := os.ReadFile("../../tests/api-coverage.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocked, permitted int
+	for line := range strings.Lines(string(inventory)) {
+		_, path, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			t.Fatalf("invalid inventory line %q", line)
+		}
+		u, err := url.Parse(DefaultBaseURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		denied := strings.HasPrefix(path, "/pass/")
+		if denied == allowedAPI(u) {
+			t.Errorf("unexpected policy for %s", path)
+		}
+		if denied {
+			blocked++
+		} else {
+			permitted++
+		}
+	}
+	if blocked == 0 || permitted == 0 {
+		t.Fatal("incomplete route inventory")
+	}
+	t.Logf("%d permitted API paths, %d blocked Pass paths", permitted, blocked)
 }
