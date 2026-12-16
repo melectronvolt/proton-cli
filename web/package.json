@@ -8,6 +8,9 @@
     "dev": "bun run import && astro dev",
     "import": "bun scripts/import-docs.ts"
   },
+  "overrides": {
+    "css-what": "8.1.0"
+  },
   "dependencies": {
     "@astrojs/check": "^0.9.12",
     "@astrojs/starlight": "^0.43.3",
